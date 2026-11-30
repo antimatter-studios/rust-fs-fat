@@ -132,7 +132,7 @@ fn partitioned_mkfs_images_match_the_independent_views_at_a_physical_offset() {
     const PARTITION_OFFSET: u64 = 1024 * 1024;
     for (base, kind) in KINDS {
         let partitioned = format!("{base}-partitioned");
-        let before = std::fs::read(image(&partitioned)).unwrap();
+        let before = snapshot(&partitioned);
         let volume = open_path(&image(&partitioned), PARTITION_OFFSET)
             .unwrap_or_else(|e| panic!("open {partitioned} at {PARTITION_OFFSET}: {e}"));
         assert_eq!(volume.boot().kind, kind, "{partitioned}: variant");
@@ -165,9 +165,8 @@ fn partitioned_mkfs_images_match_the_independent_views_at_a_physical_offset() {
             );
         }
         drop(volume);
-        assert_eq!(
-            std::fs::read(image(&partitioned)).unwrap(),
-            before,
+        assert!(
+            common::files::same_file(&image(&partitioned), before.path()),
             "{partitioned}: read wrote to source"
         );
     }

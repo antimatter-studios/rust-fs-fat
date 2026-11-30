@@ -2,16 +2,28 @@
 //! driver: it parses the BPB, the FATs and the directories itself and panics
 //! with a reason when anything is inconsistent. It returns the file tree it
 //! found, with contents, so tests compare that with what they expect.
+//!
+//! It reads the volume through `BlockRead` a structure at a time: the boot
+//! sector, a FAT, a directory, a file. The image itself is never held.
 #![allow(dead_code)]
 
+use fs_core::BlockRead;
 use std::collections::{BTreeMap, HashMap};
+
+/// The largest file whose contents a report holds. A larger file's contents
+/// are read back a piece at a time with [`Report::read`].
+pub const HELD: u64 = 1 << 20;
 
 pub struct Node {
     pub is_dir: bool,
     pub size: u64,
+    /// The file's contents, when it is no larger than [`HELD`]; empty
+    /// otherwise.
     pub data: Vec<u8>,
     pub short: String,
     pub first: u32,
+    /// The file's clusters, in order.
+    pub chain: Vec<u32>,
 }
 
 pub struct Report {
@@ -19,15 +31,49 @@ pub struct Report {
     pub free_clusters: u32,
     pub cluster_count: u32,
     pub kind: &'static str,
+    data_start: u64,
+    cluster_bytes: u64,
+}
+
+impl Report {
+    /// `len` bytes of the file at `path` from `offset`, read through the
+    /// chain the check found, for a file too large to hold.
+    pub fn read(&self, device: &dyn BlockRead, path: &str, offset: u64, len: usize) -> Vec<u8> {
+        let node = &self.tree[path];
+        assert!(
+            offset + len as u64 <= node.size,
+            "{path}: read past the end"
+        );
+        let mut out = Vec::with_capacity(len);
+        let mut at = offset;
+        while out.len() < len {
+            let index = (at / self.cluster_bytes) as usize;
+            let within = at % self.cluster_bytes;
+            let want = ((self.cluster_bytes - within) as usize).min(len - out.len());
+            let start =
+                self.data_start + u64::from(node.chain[index] - 2) * self.cluster_bytes + within;
+            out.extend_from_slice(&read(device, start, want));
+            at += want as u64;
+        }
+        out
+    }
+}
+
+fn read(device: &dyn BlockRead, offset: u64, len: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; len];
+    device
+        .read_at(offset, &mut buf)
+        .unwrap_or_else(|e| panic!("read {len} bytes at {offset}: {e}"));
+    buf
 }
 
 struct Geometry<'a> {
-    image: &'a [u8],
+    device: &'a dyn BlockRead,
     bps: usize,
     cluster_bytes: usize,
     clusters: u32,
     kind: &'static str,
-    fat: &'a [u8],
+    fat: Vec<u8>,
     data_start: usize,
     root: u32,
 }
@@ -81,16 +127,20 @@ impl Geometry<'_> {
         chain
     }
 
-    fn cluster(&self, cluster: u32) -> &[u8] {
-        let at = self.data_start + (cluster as usize - 2) * self.cluster_bytes;
-        &self.image[at..at + self.cluster_bytes]
-    }
-
+    /// The clusters of `chain`, read a run of adjacent clusters at a time.
     fn read_chain(&self, chain: &[u32]) -> Vec<u8> {
-        chain
-            .iter()
-            .flat_map(|c| self.cluster(*c).iter().copied())
-            .collect()
+        let mut data = Vec::with_capacity(chain.len() * self.cluster_bytes);
+        let mut index = 0;
+        while index < chain.len() {
+            let mut run = 1;
+            while index + run < chain.len() && chain[index + run] == chain[index] + run as u32 {
+                run += 1;
+            }
+            let at = self.data_start + (chain[index] as usize - 2) * self.cluster_bytes;
+            data.extend_from_slice(&read(self.device, at as u64, run * self.cluster_bytes));
+            index += run;
+        }
+        data
     }
 }
 
@@ -112,7 +162,8 @@ fn short_text(raw: &[u8]) -> String {
     }
 }
 
-pub fn check(image: &[u8], expect_clean: bool) -> Report {
+pub fn check(device: &dyn BlockRead, expect_clean: bool) -> Report {
+    let image = read(device, 0, 512);
     let word = |at: usize| u16::from_le_bytes([image[at], image[at + 1]]) as usize;
     let dword = |at: usize| u32::from_le_bytes(image[at..at + 4].try_into().unwrap()) as usize;
     assert_eq!(&image[510..512], &[0x55, 0xAA], "boot signature");
@@ -134,11 +185,12 @@ pub fn check(image: &[u8], expect_clean: bool) -> Report {
         "fat32"
     };
     let fat_bytes = spf * bps;
-    let copy = |n: usize| &image[(reserved + n * spf) * bps..(reserved + (n + 1) * spf) * bps];
+    let copy = |n: usize| read(device, ((reserved + n * spf) * bps) as u64, spf * bps);
     let mirroring = kind != "fat32" || image[40] & 0x80 == 0;
     if mirroring {
+        let first = copy(0);
         for n in 1..fats {
-            assert!(copy(0) == copy(n), "FAT copy {n} differs from copy 0");
+            assert!(first == copy(n), "FAT copy {n} differs from copy 0");
         }
     }
     let root_id = if kind == "fat32" { dword(44) as u32 } else { 0 };
@@ -148,12 +200,12 @@ pub fn check(image: &[u8], expect_clean: bool) -> Report {
         (image[40] & 0xF) as usize
     };
     let geometry = Geometry {
-        image,
+        device,
         bps,
         cluster_bytes: bps * spc,
         clusters,
         kind,
-        fat: &copy(active)[..fat_bytes],
+        fat: copy(active),
         data_start: data_sector * bps,
         root: root_id,
     };
@@ -190,7 +242,8 @@ pub fn check(image: &[u8], expect_clean: bool) -> Report {
         }
         geometry.read_chain(&chain)
     } else {
-        image[(reserved + fats * spf) * bps..data_sector * bps].to_vec()
+        let root = (reserved + fats * spf) * bps;
+        read(device, root as u64, data_sector * bps - root)
     };
     walk(
         &geometry,
@@ -222,8 +275,8 @@ pub fn check(image: &[u8], expect_clean: bool) -> Report {
     );
     let free = clusters - used;
     if kind == "fat32" {
-        let info = word(48) * bps;
-        let at = |o: usize| u32::from_le_bytes(image[info + o..info + o + 4].try_into().unwrap());
+        let info = read(device, (word(48) * bps) as u64, 512);
+        let at = |o: usize| u32::from_le_bytes(info[o..o + 4].try_into().unwrap());
         assert_eq!(at(0), 0x4161_5252, "FSInfo lead signature");
         assert_eq!(at(484), 0x6141_7272, "FSInfo structure signature");
         assert_eq!(at(488), free, "FSInfo free count against the FAT");
@@ -239,6 +292,8 @@ pub fn check(image: &[u8], expect_clean: bool) -> Report {
         free_clusters: free,
         cluster_count: clusters,
         kind,
+        data_start: (data_sector * bps) as u64,
+        cluster_bytes: (bps * spc) as u64,
     }
 }
 
@@ -415,6 +470,7 @@ fn walk(
                     data: Vec::new(),
                     short: display,
                     first,
+                    chain,
                 },
             );
             walk(
@@ -443,8 +499,13 @@ fn walk(
                     "{key}: cross-linked cluster {c}"
                 );
             }
-            let mut data = g.read_chain(&chain);
-            data.truncate(size as usize);
+            let data = if u64::from(size) <= HELD {
+                let mut data = g.read_chain(&chain);
+                data.truncate(size as usize);
+                data
+            } else {
+                Vec::new()
+            };
             tree.insert(
                 key,
                 Node {
@@ -453,6 +514,7 @@ fn walk(
                     data,
                     short: display,
                     first,
+                    chain,
                 },
             );
         }

@@ -50,6 +50,12 @@ rust-fs-core = { version = "=0.5.1", features = ["layers"] }
 # through rust-fs-core's `layers` feature.
 serde = { version = "=1.0.229", features = ["derive"] }
 
+[dev-dependencies]
+# The same rust-fs-core, with `test-support` for the tests alone: their
+# volumes live in image files on disk (fs_core::test_support::FileVolume,
+# under tests/support/mod.rs's Disk), never in memory.
+rust-fs-core = { version = "=0.5.1", features = ["layers", "test-support"] }
+
 [features]
 # The command-line tool and nothing else. The plumbing it shares -- dispatch,
 # --version, doctor, the output contract, man pages and completions -- is

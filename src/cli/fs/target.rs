@@ -173,6 +173,7 @@ impl Target {
 mod tests {
     use super::*;
 
+    // toy image: 1 KiB, two sectors, enough for one patched boot sector.
     struct Bytes(Vec<u8>);
 
     impl BlockRead for Bytes {

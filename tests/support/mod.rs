@@ -1,16 +1,18 @@
-//! Shared helpers for the write tests: an in-memory block device that counts
-//! what is done to it, and small FAT images built byte by byte.
+//! Shared helpers for the write tests: a block device that counts what is
+//! done to it over a volume kept on disk, never in memory, and small FAT
+//! images built on it field by field.
 #![allow(dead_code)]
 
 pub mod check;
 
-use fs_core::{BlockDevice, BlockRead, Error as CoreError, Result as CoreResult};
+use fs_core::test_support::{FileVolume, CHUNK};
+use fs_core::{BlockDevice, BlockRead, Error as CoreError, FileDevice, Result as CoreResult};
 use fs_fat32::FatKind;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct State {
-    bytes: Vec<u8>,
     writes: u64,
     flushes: u64,
     set_lens: u64,
@@ -29,97 +31,237 @@ pub enum Event {
     Flush,
 }
 
-/// A shared in-memory device. Clones see the same bytes and counters.
+struct Inner {
+    // The device is declared first so it closes the file before the volume
+    // removes it.
+    device: FileDevice,
+    volume: FileVolume,
+    state: Mutex<State>,
+}
+
+/// A shared device over a sparse image file, removed when the last clone is
+/// dropped. Clones see the same bytes and counters. The image is never held
+/// in memory: tests read the structures they inspect, and compare whole
+/// volumes through on-disk snapshots a mebibyte at a time.
 #[derive(Clone)]
-pub struct Disk(Arc<Mutex<State>>);
+pub struct Disk(Arc<Inner>);
 
 impl Disk {
-    pub fn new(bytes: Vec<u8>) -> Self {
-        Self(Arc::new(Mutex::new(State {
-            bytes,
-            writable: true,
-            ..State::default()
-        })))
+    /// A volume of `len` bytes reading as zeros.
+    pub fn zeroed(len: u64) -> Self {
+        Self::from_volume(FileVolume::new("fat-disk", len))
     }
 
-    pub fn bytes(&self) -> Vec<u8> {
-        self.0.lock().unwrap().bytes.clone()
+    /// A volume of `len` bytes, every one of them `fill`.
+    pub fn filled(len: u64, fill: u8) -> Self {
+        let disk = Self::zeroed(len);
+        if fill != 0 {
+            disk.fill(0, len, fill);
+        }
+        disk
+
+    }
+
+    fn from_volume(volume: FileVolume) -> Self {
+        let device = FileDevice::open_rw(volume.path())
+            .unwrap_or_else(|e| panic!("open {}: {e}", volume.path().display()));
+        Self(Arc::new(Inner {
+            device,
+            volume,
+            state: Mutex::new(State {
+                writable: true,
+                ..State::default()
+            }),
+        }))
+    }
+
+    /// The image file.
+    pub fn path(&self) -> &Path {
+        self.0.volume.path()
+    }
+
+    pub fn len(&self) -> u64 {
+        self.0.volume.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.volume.is_empty()
+    }
+
+    /// The `len` bytes at `offset`: a structure, never the image.
+    pub fn read(&self, offset: u64, len: usize) -> Vec<u8> {
+        self.0.volume.read(offset, len)
+    }
+
+    /// The byte at `offset`.
+    pub fn byte(&self, offset: u64) -> u8 {
+        self.read(offset, 1)[0]
+    }
+
+    /// Sets the byte at `offset`, outside the device, as [`Disk::patch`].
+    pub fn set_byte(&self, offset: u64, value: u8) {
+        self.patch(offset, &[value]);
+    }
+
+    /// An independent copy on disk with fresh counters: the volume as it is
+
+    /// now, to compare with later or to damage on its own.
+    pub fn snapshot(&self) -> Disk {
+        Self::from_volume(self.0.volume.snapshot())
+    }
+
+    /// A new volume holding the `len` bytes of this one from `offset`,
+    /// copied a mebibyte at a time.
+    pub fn copy_range(&self, offset: u64, len: u64) -> Disk {
+        let copy = Disk::zeroed(len);
+        copy.place(0, self, offset, len);
+        copy
+    }
+
+    /// Copies `len` bytes of `from`, starting at `from_offset`, to `at` in
+    /// this volume, a mebibyte at a time.
+    pub fn place(&self, at: u64, from: &Disk, from_offset: u64, len: u64) {
+        let mut done = 0u64;
+        while done < len {
+            let want = (CHUNK as u64).min(len - done);
+            let chunk = from.read(from_offset + done, want as usize);
+            self.patch(at + done, &chunk);
+            done += want;
+        }
+    }
+
+    /// Sets `len` bytes from `offset` to `byte`, a mebibyte at a time.
+    pub fn fill(&self, offset: u64, len: u64, byte: u8) {
+        let chunk = vec![byte; CHUNK.min(len as usize)];
+        let mut done = 0u64;
+        while done < len {
+            let want = (CHUNK as u64).min(len - done) as usize;
+            self.patch(offset + done, &chunk[..want]);
+            done += want as u64;
+        }
+    }
+
+    /// Whether every one of the `len` bytes from `offset` is `byte`, read a
+    /// mebibyte at a time.
+    pub fn all(&self, offset: u64, len: u64, byte: u8) -> bool {
+        let mut done = 0u64;
+        while done < len {
+            let want = (CHUNK as u64).min(len - done) as usize;
+            if self.read(offset + done, want).iter().any(|b| *b != byte) {
+                return false;
+            }
+            done += want as u64;
+        }
+        true
+    }
+
+    /// Every `unit`-sized piece, by index, in which the two volumes differ.
+    pub fn differences(&self, other: &Disk, unit: usize) -> Vec<u64> {
+        self.0.volume.differences(&other.0.volume, unit)
+    }
+
+    /// Whether the two volumes hold exactly the same bytes.
+    pub fn same_as(&self, other: &Disk) -> bool {
+        self.len() == other.len() && self.0.volume.same_as(&other.0.volume)
+    }
+
+    /// Panics, naming the first sectors that differ, unless the two volumes
+    /// hold exactly the same bytes.
+    #[track_caller]
+    pub fn assert_same(&self, other: &Disk, what: &str) {
+        assert_eq!(self.len(), other.len(), "{what}: the lengths differ");
+        let sectors = self.differences(other, 512);
+        assert!(
+            sectors.is_empty(),
+            "{what}: {} sector(s) differ, first {:?}",
+            sectors.len(),
+            &sectors[..sectors.len().min(16)]
+        );
     }
 
     pub fn writes(&self) -> u64 {
-        self.0.lock().unwrap().writes
+        self.state().writes
     }
 
     pub fn flushes(&self) -> u64 {
-        self.0.lock().unwrap().flushes
+        self.state().flushes
     }
 
     pub fn set_lens(&self) -> u64 {
-        self.0.lock().unwrap().set_lens
+        self.state().set_lens
     }
 
     /// Every attempt to change the device, counted whether or not it worked.
     pub fn mutations(&self) -> u64 {
-        let state = self.0.lock().unwrap();
+        let state = self.state();
         state.writes + state.flushes + state.set_lens
     }
 
     pub fn events(&self) -> Vec<Event> {
-        self.0.lock().unwrap().events.clone()
+        self.state().events.clone()
     }
 
     pub fn clear_events(&self) {
-        self.0.lock().unwrap().events.clear();
+        self.state().events.clear();
     }
 
     pub fn fail_writes_after(&self, writes: u64) {
-        self.0.lock().unwrap().write_budget = Some(writes);
+        self.state().write_budget = Some(writes);
     }
 
     pub fn fail_reads_after(&self, reads: u64) {
-        self.0.lock().unwrap().read_budget = Some(reads);
+        self.state().read_budget = Some(reads);
     }
 
     pub fn set_writable(&self, writable: bool) {
-        self.0.lock().unwrap().writable = writable;
+        self.state().writable = writable;
     }
 
-    pub fn patch(&self, offset: usize, data: &[u8]) {
-        self.0.lock().unwrap().bytes[offset..offset + data.len()].copy_from_slice(data);
+    /// Writes `data` at `offset` outside the device: damage, a planted
+    /// record. Counted as nothing.
+    pub fn patch(&self, offset: u64, data: &[u8]) {
+        self.0.volume.write(offset, data);
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0.state.lock().unwrap()
+    }
+
+    fn bounds(&self, offset: u64, len: usize) -> CoreResult<()> {
+        let size = self.len();
+        offset
+            .checked_add(len as u64)
+            .filter(|end| *end <= size)
+            .map(|_| ())
+            .ok_or(CoreError::OutOfBounds {
+                offset,
+                len: len as u64,
+                size,
+            })
     }
 }
 
 impl BlockRead for Disk {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> CoreResult<()> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state();
         if let Some(budget) = state.read_budget.as_mut() {
             if *budget == 0 {
                 return Err(CoreError::Custom("read refused".into()));
             }
             *budget -= 1;
         }
-        let size = state.bytes.len() as u64;
-        let out_of_bounds = CoreError::OutOfBounds {
-            offset,
-            len: buf.len() as u64,
-            size,
-        };
-        let end = offset
-            .checked_add(buf.len() as u64)
-            .filter(|end| *end <= size)
-            .ok_or(out_of_bounds)?;
-        buf.copy_from_slice(&state.bytes[offset as usize..end as usize]);
-        Ok(())
+        self.bounds(offset, buf.len())?;
+        self.0.device.read_at(offset, buf)
     }
 
     fn size_bytes(&self) -> u64 {
-        self.0.lock().unwrap().bytes.len() as u64
+        self.len()
     }
 }
 
 impl BlockDevice for Disk {
     fn write_at(&self, offset: u64, buf: &[u8]) -> CoreResult<()> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state();
         state.writes += 1;
         if !state.writable {
             return Err(CoreError::ReadOnly);
@@ -134,32 +276,24 @@ impl BlockDevice for Disk {
             offset,
             length: buf.len(),
         });
-        let size = state.bytes.len() as u64;
-        let end = offset
-            .checked_add(buf.len() as u64)
-            .filter(|end| *end <= size)
-            .ok_or(CoreError::OutOfBounds {
-                offset,
-                len: buf.len() as u64,
-                size,
-            })?;
-        state.bytes[offset as usize..end as usize].copy_from_slice(buf);
-        Ok(())
+        self.bounds(offset, buf.len())?;
+        self.0.device.write_at(offset, buf)
     }
 
     fn flush(&self) -> CoreResult<()> {
-        let mut state = self.0.lock().unwrap();
+        // The bytes are already in the file; every reader of it sees them.
+        let mut state = self.state();
         state.flushes += 1;
         state.events.push(Event::Flush);
         Ok(())
     }
 
     fn is_writable(&self) -> bool {
-        self.0.lock().unwrap().writable
+        self.state().writable
     }
 
     fn set_len(&self, _new_len: u64) -> CoreResult<()> {
-        self.0.lock().unwrap().set_lens += 1;
+        self.state().set_lens += 1;
         Err(CoreError::ReadOnly)
     }
 }
@@ -196,8 +330,8 @@ impl Layout {
 }
 
 /// A small valid image of the given variant with one sector per cluster and an
-/// empty root directory.
-pub fn image(kind: FatKind) -> (Vec<u8>, Layout) {
+/// empty root directory, on disk.
+pub fn image(kind: FatKind) -> (Disk, Layout) {
     let (total, fat_sectors, root_entries, reserved) = match kind {
         FatKind::Fat12 => (4000usize, 12usize, 224usize, 1usize),
         FatKind::Fat16 => (20_000, 80, 512, 1),
@@ -217,8 +351,8 @@ pub fn image(kind: FatKind) -> (Vec<u8>, Layout) {
         total_sectors: total,
         clusters,
     };
-    let mut bytes = vec![0u8; total * sector];
-    let boot = &mut bytes[..sector];
+    let disk = Disk::zeroed((total * sector) as u64);
+    let mut boot = vec![0u8; sector];
     boot[0..3].copy_from_slice(&[0xEB, 0x3C, 0x90]);
     boot[3..11].copy_from_slice(b"TESTFAT ");
     boot[11..13].copy_from_slice(&(sector as u16).to_le_bytes());
@@ -253,46 +387,44 @@ pub fn image(kind: FatKind) -> (Vec<u8>, Layout) {
         }
     }
     boot[510..512].copy_from_slice(&[0x55, 0xAA]);
+    disk.patch(0, &boot);
+    let head: &[u8] = match kind {
+        FatKind::Fat12 => &[0xF8, 0xFF, 0xFF],
+        FatKind::Fat16 => &[0xF8, 0xFF, 0xFF, 0xFF],
+        FatKind::Fat32 => &[
+            0xF8, 0xFF, 0xFF, 0x0F, 0xFF, 0xFF, 0xFF, 0x0F, 0xFF, 0xFF, 0xFF, 0x0F,
+        ],
+    };
     for copy in 0..fats {
-        let fat = layout.fat_offset(copy);
-        match kind {
-            FatKind::Fat12 => bytes[fat..fat + 3].copy_from_slice(&[0xF8, 0xFF, 0xFF]),
-            FatKind::Fat16 => {
-                bytes[fat..fat + 4].copy_from_slice(&[0xF8, 0xFF, 0xFF, 0xFF]);
-            }
-            FatKind::Fat32 => {
-                bytes[fat..fat + 12].copy_from_slice(&[
-                    0xF8, 0xFF, 0xFF, 0x0F, 0xFF, 0xFF, 0xFF, 0x0F, 0xFF, 0xFF, 0xFF, 0x0F,
-                ]);
-            }
-        }
+        disk.patch(layout.fat_offset(copy) as u64, head);
     }
-    (bytes, layout)
+    (disk, layout)
 }
 
 impl Layout {
-    /// Sets one FAT entry in every copy of an image held in memory.
-    pub fn set_entry(&self, bytes: &mut [u8], cluster: usize, value: u32) {
+    /// Sets one FAT entry in every copy of an image.
+    pub fn set_entry(&self, disk: &Disk, cluster: usize, value: u32) {
         for copy in 0..self.fats {
             let base = self.fat_offset(copy);
             match self.kind {
                 FatKind::Fat12 => {
-                    let at = base + cluster * 3 / 2;
-                    let word = u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+                    let at = (base + cluster * 3 / 2) as u64;
+                    let old = disk.read(at, 2);
+                    let word = u16::from_le_bytes([old[0], old[1]]);
                     let word = if cluster.is_multiple_of(2) {
                         (word & 0xF000) | value as u16
                     } else {
                         (word & 0x000F) | ((value as u16) << 4)
                     };
-                    bytes[at..at + 2].copy_from_slice(&word.to_le_bytes());
+                    disk.patch(at, &word.to_le_bytes());
                 }
                 FatKind::Fat16 => {
                     let at = base + cluster * 2;
-                    bytes[at..at + 2].copy_from_slice(&(value as u16).to_le_bytes());
+                    disk.patch(at as u64, &(value as u16).to_le_bytes());
                 }
                 FatKind::Fat32 => {
                     let at = base + cluster * 4;
-                    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                    disk.patch(at as u64, &value.to_le_bytes());
                 }
             }
         }
@@ -301,7 +433,7 @@ impl Layout {
     /// Writes a file of contiguous clusters into root directory slot `slot`.
     pub fn add_root_file(
         &self,
-        bytes: &mut [u8],
+        disk: &Disk,
         slot: usize,
         name: &[u8; 11],
         first_cluster: usize,
@@ -311,12 +443,13 @@ impl Layout {
             FatKind::Fat32 => self.cluster_offset(2),
             _ => self.root_offset(),
         };
-        let entry = &mut bytes[root + slot * 32..root + slot * 32 + 32];
+        let mut entry = [0u8; 32];
         entry[..11].copy_from_slice(name);
         entry[11] = 0x20;
         entry[20..22].copy_from_slice(&((first_cluster >> 16) as u16).to_le_bytes());
         entry[26..28].copy_from_slice(&(first_cluster as u16).to_le_bytes());
         entry[28..32].copy_from_slice(&(content.len() as u32).to_le_bytes());
+        disk.patch((root + slot * 32) as u64, &entry);
         let clusters = content.len().div_ceil(self.sector).max(1);
         let end = match self.kind {
             FatKind::Fat12 => 0xFFF,
@@ -330,10 +463,9 @@ impl Layout {
             } else {
                 cluster as u32 + 1
             };
-            self.set_entry(bytes, cluster, next);
+            self.set_entry(disk, cluster, next);
         }
-        let at = self.cluster_offset(first_cluster);
-        bytes[at..at + content.len()].copy_from_slice(content);
+        disk.patch(self.cluster_offset(first_cluster) as u64, content);
     }
 }
 
@@ -345,4 +477,4 @@ pub fn pattern(length: usize, seed: u8) -> Vec<u8> {
 }
 
 /// A named way of damaging an image.
-pub type Damage = Box<dyn Fn(&mut Vec<u8>)>;
+pub type Damage = Box<dyn Fn(&Disk)>;

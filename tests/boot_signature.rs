@@ -22,13 +22,13 @@ use support::{image, pattern, Disk};
 
 const KINDS: [FatKind; 3] = [FatKind::Fat12, FatKind::Fat16, FatKind::Fat32];
 
-/// A volume with one file, and the same volume with its signature replaced.
-fn with_file(kind: FatKind, signature: [u8; 2]) -> (Vec<u8>, Vec<u8>) {
-    let (mut bytes, layout) = image(kind);
-    layout.add_root_file(&mut bytes, 0, b"HELLO   TXT", 4, &pattern(700, 3));
-    let mut damaged = bytes.clone();
-    damaged[510..512].copy_from_slice(&signature);
-    (bytes, damaged)
+/// A volume with one file, and a copy of it with its signature replaced.
+fn with_file(kind: FatKind, signature: [u8; 2]) -> (Disk, Disk) {
+    let (disk, layout) = image(kind);
+    layout.add_root_file(&disk, 0, b"HELLO   TXT", 4, &pattern(700, 3));
+    let damaged = disk.snapshot();
+    damaged.patch(510, &signature);
+    (disk, damaged)
 }
 
 fn read_hello<D: fs_core::BlockRead>(volume: &Volume<D>) -> Vec<u8> {
@@ -46,7 +46,7 @@ fn a_missing_signature_opens_for_reading_lists_and_reads_like_the_signed_volume(
     for kind in KINDS {
         for signature in [[0, 0], [0x55, 0], [0, 0xAA], [0xAA, 0x55]] {
             let (signed, damaged) = with_file(kind, signature);
-            let disk = Disk::new(damaged.clone());
+            let disk = damaged.snapshot();
 
             let volume = open_device(disk.clone(), 0)
                 .unwrap_or_else(|error| panic!("{kind:?} {signature:02X?}: {error}"));
@@ -60,7 +60,7 @@ fn a_missing_signature_opens_for_reading_lists_and_reads_like_the_signed_volume(
             assert_eq!(read_hello(&volume), pattern(700, 3));
 
             // Everything the geometry says matches the signed volume.
-            let reference = open_device(Disk::new(signed), 0).unwrap();
+            let reference = open_device(signed, 0).unwrap();
             assert!(reference.warnings().is_empty());
             assert_eq!(volume.boot().cluster_count, reference.boot().cluster_count);
             assert_eq!(
@@ -69,7 +69,7 @@ fn a_missing_signature_opens_for_reading_lists_and_reads_like_the_signed_volume(
             );
 
             // Reading changed nothing and asked for nothing to change.
-            assert_eq!(disk.bytes(), damaged, "{kind:?}: the image changed");
+            disk.assert_same(&damaged, &format!("{kind:?}: the image changed"));
             assert_eq!(disk.mutations(), 0, "{kind:?}: a write was attempted");
         }
     }
@@ -79,23 +79,22 @@ fn a_missing_signature_opens_for_reading_lists_and_reads_like_the_signed_volume(
 fn the_other_ways_in_open_it_too_and_the_raw_layer_is_unchanged() {
     for kind in KINDS {
         let (_, damaged) = with_file(kind, [0, 0]);
-        let path =
-            std::env::temp_dir().join(format!("fat-nosig-{}-{kind:?}.img", std::process::id()));
-        std::fs::write(&path, &damaged).unwrap();
-        let by_path = open_path(&path, 0).unwrap();
+        let file = damaged.snapshot();
+        let path = file.path();
+        let by_path = open_path(path, 0).unwrap();
         assert_eq!(read_hello(&by_path), pattern(700, 3));
         drop(by_path);
-        let raw = open_raw_device(FileDevice::open(&path).unwrap(), 0).unwrap();
+        let raw = open_raw_device(FileDevice::open(path).unwrap(), 0).unwrap();
         let mut sector = vec![0u8; 512];
         raw.read_volume_bytes(0, &mut sector).unwrap();
-        assert_eq!(sector, damaged[..512]);
-        assert_eq!(std::fs::read(&path).unwrap(), damaged);
-        std::fs::remove_file(&path).unwrap();
+        assert_eq!(sector, damaged.read(0, 512));
+        drop(raw);
+        file.assert_same(&damaged, &format!("{kind:?}: read by path"));
 
         // At a partition offset.
-        let mut shifted = vec![0xAA; 4096];
-        shifted.extend_from_slice(&damaged);
-        let at_offset = open_device(Disk::new(shifted), 4096).unwrap();
+        let shifted = Disk::filled(4096 + damaged.len(), 0xAA);
+        shifted.place(4096, &damaged, 0, damaged.len());
+        let at_offset = open_device(shifted, 4096).unwrap();
         assert_eq!(read_hello(&at_offset), pattern(700, 3));
     }
 }
@@ -104,7 +103,7 @@ fn the_other_ways_in_open_it_too_and_the_raw_layer_is_unchanged() {
 fn a_signed_volume_has_nothing_to_report() {
     for kind in KINDS {
         let (signed, _) = with_file(kind, [0, 0]);
-        let volume = open_device(Disk::new(signed), 0).unwrap();
+        let volume = open_device(signed, 0).unwrap();
         assert!(volume.boot().signature_ok);
         assert_eq!(volume.boot().signature, [0x55, 0xAA]);
         assert!(volume.warnings().is_empty());
@@ -151,12 +150,15 @@ fn without_a_signature_the_geometry_still_has_to_hold() {
             ("sector 0xFF", Box::new(|b| b[..512].fill(0xFF))),
         ];
         for (what, damage) in damages {
-            let (_, mut bytes) = with_file(kind, [0, 0]);
-            damage(&mut bytes);
-            let disk = Disk::new(bytes.clone());
+            let (_, bytes) = with_file(kind, [0, 0]);
+            // Every damage is to the boot sector.
+            let mut boot = bytes.read(0, 512);
+            damage(&mut boot);
+            bytes.patch(0, &boot);
+            let disk = bytes.snapshot();
             let refused = open_device(disk.clone(), 0);
             assert!(refused.is_err(), "{kind:?}: {what} must still be refused");
-            assert_eq!(disk.bytes(), bytes);
+            disk.assert_same(&bytes, what);
             assert_eq!(disk.mutations(), 0);
         }
     }
@@ -164,7 +166,8 @@ fn without_a_signature_the_geometry_still_has_to_hold() {
 
 #[test]
 fn an_all_zero_sector_is_refused_for_the_reason_it_always_was() {
-    let disk = Disk::new(vec![0; 64 * 512]);
+    // A toy device of 32 KiB: only its first sector is read.
+    let disk = Disk::zeroed(64 * 512);
     let error = open_device(disk, 0).err().expect("refused");
     assert!(error.to_string().contains("missing boot-sector signature"));
 }
@@ -174,7 +177,7 @@ fn the_writable_constructors_refuse_a_missing_signature_and_say_how_to_repair() 
     for kind in KINDS {
         let (_, damaged) = with_file(kind, [0, 0]);
 
-        let disk = Disk::new(damaged.clone());
+        let disk = damaged.snapshot();
         let error = WriteVolume::mount(disk.clone()).err().expect("refused");
         let text = error.to_string();
         assert!(matches!(error, Error::Invalid(_)), "{kind:?}: {text}");
@@ -183,16 +186,16 @@ fn the_writable_constructors_refuse_a_missing_signature_and_say_how_to_repair() 
         }
         // Refused before anything was written, flushed or resized.
         assert_eq!(disk.mutations(), 0, "{kind:?}");
-        assert_eq!(disk.bytes(), damaged, "{kind:?}");
+        disk.assert_same(&damaged, &format!("{kind:?}"));
 
-        let disk = Disk::new(damaged.clone());
+        let disk = damaged.snapshot();
         assert!(open_writable(disk.clone(), 0).is_err());
         assert_eq!(disk.mutations(), 0, "{kind:?}");
-        assert_eq!(disk.bytes(), damaged, "{kind:?}");
+        disk.assert_same(&damaged, &format!("{kind:?}"));
 
         // The raw writer reads no boot sector and keeps working, so a tool
         // can make the repair the message asks for.
-        let disk = Disk::new(damaged.clone());
+        let disk = damaged.snapshot();
         let raw = open_raw_writable(disk.clone(), 0).unwrap();
         raw.write_volume_bytes(510, &[0x55, 0xAA]).unwrap();
         raw.flush().unwrap();
@@ -201,9 +204,9 @@ fn the_writable_constructors_refuse_a_missing_signature_and_say_how_to_repair() 
         assert!(mounted.warnings().is_empty());
         mounted.unmount().unwrap();
         // Repairing the signature changed the signature and nothing else.
-        let mut expected = damaged.clone();
-        expected[510..512].copy_from_slice(&[0x55, 0xAA]);
-        assert_eq!(disk.bytes(), expected, "{kind:?}");
+        let expected = damaged.snapshot();
+        expected.patch(510, &[0x55, 0xAA]);
+        disk.assert_same(&expected, &format!("{kind:?}"));
     }
 }
 
@@ -222,16 +225,16 @@ fn the_formatter_always_writes_the_signature_where_it_belongs() {
         // Start from zeros so a missing write would show, and again from
         // ones so one that wrote the wrong thing would.
         for fill in [0x00u8, 0xEE] {
-            let disk = Disk::new(vec![fill; bytes as usize]);
+            let disk = Disk::filled(bytes, fill);
             let options = FormatOptions {
                 kind: Some(kind),
                 bytes_per_sector: sector,
                 ..FormatOptions::default()
             };
             let layout = format(&disk, &options).unwrap();
-            let image = disk.bytes();
-            let at =
-                |sector_number: usize| &image[sector_number * sector as usize..][..sector as usize];
+            let at = |sector_number: usize| {
+                disk.read(sector_number as u64 * u64::from(sector), sector as usize)
+            };
 
             let mut sectors = vec![0usize];
             if kind == FatKind::Fat32 {
@@ -240,7 +243,7 @@ fn the_formatter_always_writes_the_signature_where_it_belongs() {
                 sectors.extend([2, 6, 8]);
             }
             for number in sectors {
-                let bytes = at(number);
+                let bytes = &at(number);
                 assert_eq!(
                     &bytes[510..512],
                     &[0x55, 0xAA],
@@ -257,11 +260,11 @@ fn the_formatter_always_writes_the_signature_where_it_belongs() {
                 assert_eq!(layout.reserved_sectors, 32);
             }
 
-            let volume = Volume::open(Disk::new(image.clone())).unwrap();
+            let volume = Volume::open(disk.clone()).unwrap();
             assert!(volume.boot().signature_ok, "{kind:?}/{sector}");
             assert!(volume.warnings().is_empty(), "{kind:?}/{sector}");
             // Mounting for writing accepts what the formatter made.
-            WriteVolume::mount(Disk::new(image)).unwrap();
+            WriteVolume::mount(disk.clone()).unwrap();
         }
     }
 }

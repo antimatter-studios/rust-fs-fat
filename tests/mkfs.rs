@@ -23,7 +23,7 @@ fn options(kind: Option<FatKind>) -> FormatOptions {
 }
 
 fn formatted(bytes: u64, options: &FormatOptions) -> (Disk, fs_fat32::mkfs::Layout) {
-    let disk = Disk::new(vec![0xEE; bytes as usize]);
+    let disk = Disk::filled(bytes, 0xEE);
     let layout = format(&disk, options).unwrap();
     (disk, layout)
 }
@@ -136,13 +136,13 @@ fn what_is_written_reads_back_and_mounts_for_writing() {
         assert_eq!(boot.total_sectors, layout.total_sectors);
         assert!(volume.root_directory().unwrap().is_empty());
 
-        let image = disk.bytes();
+        let image = disk.snapshot();
         let sector = 512usize;
         let fat = |copy: usize| {
             let start = (usize::from(layout.reserved_sectors)
                 + copy * layout.sectors_per_fat as usize)
                 * sector;
-            image[start..start + layout.sectors_per_fat as usize * sector].to_vec()
+            disk.read(start as u64, layout.sectors_per_fat as usize * sector)
         };
         assert_eq!(
             fat(0),
@@ -167,10 +167,9 @@ fn what_is_written_reads_back_and_mounts_for_writing() {
         // A freshly formatted volume is clean, so a writer accepts it.
         drop(volume);
         WriteVolume::mount(disk.clone()).unwrap().unmount().unwrap();
-        assert_eq!(
-            disk.bytes(),
-            image,
-            "{kind:?}: mounting a new volume writes nothing"
+        disk.assert_same(
+            &image,
+            &format!("{kind:?}: mounting a new volume writes nothing"),
         );
     }
 }
@@ -178,8 +177,7 @@ fn what_is_written_reads_back_and_mounts_for_writing() {
 #[test]
 fn fat32_has_fsinfo_a_backup_boot_sector_and_a_root_cluster() {
     let (disk, layout) = formatted(40 * MIB, &options(Some(FatKind::Fat32)));
-    let image = disk.bytes();
-    let sector = |n: usize| &image[n * 512..(n + 1) * 512];
+    let sector = |n: u64| disk.read(n * 512, 512);
     assert_eq!(sector(0), sector(6), "backup boot sector");
     assert_eq!(sector(1), sector(7), "backup FSInfo");
     let info = sector(1);
@@ -217,17 +215,18 @@ fn only_metadata_is_written_and_the_data_area_is_left_alone() {
         (FatKind::Fat32, 40 * MIB),
     ] {
         let (disk, layout) = formatted(bytes, &options(Some(kind)));
-        let image = disk.bytes();
-        let data = layout.first_data_sector as usize * 512;
+        let data = u64::from(layout.first_data_sector) * 512;
         let root_skip = if kind == FatKind::Fat32 {
-            layout.cluster_bytes() as usize
+            layout.cluster_bytes()
         } else {
             0
         };
         assert!(
-            image[data + root_skip..layout.volume_bytes() as usize]
-                .iter()
-                .all(|b| *b == 0xEE),
+            disk.all(
+                data + root_skip,
+                layout.volume_bytes() - data - root_skip,
+                0xEE
+            ),
             "{kind:?}"
         );
     }
@@ -244,17 +243,16 @@ fn a_label_goes_in_the_boot_sector_and_the_root_directory() {
             },
         );
         assert_eq!(&layout.label, b"MY DISK    ");
-        let image = disk.bytes();
         let label_at = if kind == FatKind::Fat32 { 71 } else { 43 };
-        assert_eq!(&image[label_at..label_at + 11], b"MY DISK    ");
+        assert_eq!(&disk.read(label_at, 11)[..], b"MY DISK    ");
         let root = (layout.first_data_sector as usize - layout.root_dir_sectors as usize) * 512;
         let root = if kind == FatKind::Fat32 {
             layout.first_data_sector as usize * 512
         } else {
             root
-        };
-        assert_eq!(&image[root..root + 11], b"MY DISK    ");
-        assert_eq!(image[root + 11], 0x08);
+        } as u64;
+        assert_eq!(&disk.read(root, 11)[..], b"MY DISK    ");
+        assert_eq!(disk.byte(root + 11), 0x08);
         let volume = Volume::open(disk).unwrap();
         assert!(volume.root_directory().unwrap().is_empty());
     }
@@ -264,8 +262,8 @@ fn a_label_goes_in_the_boot_sector_and_the_root_directory() {
 fn a_volume_inside_a_larger_device_stays_inside_it() {
     let offset = 64 * 1024u64;
     let size = 20 * MIB;
-    let guard = 4096usize;
-    let disk = Disk::new(vec![0xEE; offset as usize + size as usize + guard]);
+    let guard = 4096u64;
+    let disk = Disk::filled(offset + size + guard, 0xEE);
     let layout = format(
         &disk,
         &FormatOptions {
@@ -276,9 +274,8 @@ fn a_volume_inside_a_larger_device_stays_inside_it() {
     )
     .unwrap();
     assert_eq!(layout.hidden_sectors, 128);
-    let image = disk.bytes();
-    assert!(image[..offset as usize].iter().all(|b| *b == 0xEE));
-    assert!(image[(offset + size) as usize..].iter().all(|b| *b == 0xEE));
+    assert!(disk.all(0, offset, 0xEE));
+    assert!(disk.all(offset + size, guard, 0xEE));
     let volume = open_device(disk.clone(), offset).unwrap();
     assert_eq!(volume.boot().kind, FatKind::Fat16);
     assert_eq!(volume.size_bytes(), layout.volume_bytes());
@@ -286,7 +283,8 @@ fn a_volume_inside_a_larger_device_stays_inside_it() {
 
 #[test]
 fn refusals_say_why_and_write_nothing() {
-    let disk = Disk::new(vec![0xEE; (8 * MIB) as usize]);
+    let disk = Disk::filled(8 * MIB, 0xEE);
+
     let refuse = |options: FormatOptions, why: &str| {
         let error = format(&disk, &options).unwrap_err();
         assert!(error.to_string().contains(why), "{why}: {error}");

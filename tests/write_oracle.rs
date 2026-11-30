@@ -352,9 +352,7 @@ fn volumes_the_kernel_filled_are_read_back_and_then_changed_by_the_driver() {
 type Recipe = Box<dyn Fn(&Path)>;
 
 fn patch(path: &Path, offset: usize, bytes: &[u8]) {
-    let mut data = std::fs::read(path).unwrap();
-    data[offset..offset + bytes.len()].copy_from_slice(bytes);
-    std::fs::write(path, data).unwrap();
+    common::files::patch_at(path, offset as u64, bytes);
 }
 
 #[test]
@@ -376,7 +374,7 @@ fn the_oracles_do_reject_damage_to_a_volume_the_driver_wrote() {
     let b = volume.create_file("second.bin").unwrap();
     volume.write(&b, 0, &pattern(5000, 2)).unwrap();
     volume.unmount().unwrap();
-    let image = std::fs::read(&good).unwrap();
+    let image = common::files::read_at(&good, 0, 512);
     let word = |at: usize| u16::from_le_bytes([image[at], image[at + 1]]) as usize;
     let (bps, spc, reserved, fats, root_entries, spf) = (
         word(11),
@@ -393,11 +391,14 @@ fn the_oracles_do_reject_damage_to_a_volume_the_driver_wrote() {
     let cluster = spc * bps;
     let _ = (fat1, cluster, data);
     // Clusters of second.bin: find its first cluster from the root entry.
-    let entry = (0..root_entries)
-        .map(|i| root + i * 32)
-        .find(|at| &image[*at..*at + 6] == b"SECOND")
+    let directory = common::files::read_at(&good, root as u64, root_entries * 32);
+    let slot = (0..root_entries)
+        .find(|i| &directory[i * 32..i * 32 + 6] == b"SECOND")
         .expect("second.bin entry");
-    let second_first = word(entry + 26);
+    let entry = root + slot * 32;
+    let second_first =
+        u16::from_le_bytes([directory[slot * 32 + 26], directory[slot * 32 + 27]]) as usize;
+
     let recipes: Vec<(&str, Recipe)> = vec![
         (
             "FAT copies differ",
