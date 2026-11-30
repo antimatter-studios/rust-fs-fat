@@ -104,16 +104,37 @@ jobs:
 
   oracle:
     # The driver against mkfs.fat, fsck.fat, mtools and the kernel's vfat
-    # driver (validation/generate.sh, tests/independent_validation.rs). Runs
-    # natively as root on a Linux runner; locally the same tests run in the
-    # Linux test VM through `chore test:oracle`.
+    # driver (validation/generate.sh, tests/independent_validation.rs). The
+    # tests run on the runner; every oracle tool and kernel mount runs as root
+    # in the fs-linux-test-harness guest (scripts/vm-setup.sh), so nothing is
+    # installed, loaded or mounted on the runner. `chore test:oracle` is the
+    # same run on a developer machine. The runner has 4 GiB for the job, guest
+    # included, so the guest gets 2 GiB and boots after the tests are built.
     name: Independent oracles
-    # Stopgap: hosted runners allow the native oracle to load kernel modules.
-    runs-on: ubuntu-latest
+    needs: [oracle-gate]
+    runs-on: ${{ needs.oracle-gate.outputs.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust-fs-fat
+    env:
+      CARGO_BUILD_JOBS: "2"
+      FLTH_SHARED_MEMORY: 2G
+      FLTH_SHARED_CPUS: "2"
+      FLTH_SHARED_DISK: 10G
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          path: rust-fs-fat
+      # Beside this checkout, where chores.yml and the tests look for it. The
+      # tag is also the one the virtiofsd action below is taken from.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: antimatter-studios/fs-linux-test-harness
+          ref: v0.12.0
+          persist-credentials: false
+          path: fs-linux-test-harness
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
         run: sudo apt-get update && sudo apt-get install -y build-essential
@@ -121,33 +142,43 @@ jobs:
         with:
           toolchain: 1.95.0
           components: clippy
-      - name: Install the oracles
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq dosfstools mtools openssl python3
-          sudo modprobe vfat || true
-          sudo modprobe loop || true
       - name: Lint the oracle tests
         run: cargo clippy --locked --all-targets --features cli,oracle,windows-oracle -- -D warnings
+      - name: Build the oracle tests
+        run: cargo test --locked --features cli,oracle --no-run
+      - uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.12.0
+      - name: KVM, QEMU and Vagrant
+        id: vm-host
+        run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.vagrant.d/boxes
+          key: ${{ steps.vm-host.outputs.box-cache-key }}
+      - name: Boot the oracle guest
+        id: guest
+        run: ../fs-linux-test-harness/scripts/vm.sh up
       # The driver, then fs.fat as a process, on the same oracle images.
       - name: Test against the oracles
-        env:
-          FAT_ORACLE_NATIVE: "1"
-        run: cargo test --locked --features cli,oracle
+        run: ../fs-linux-test-harness/scripts/vm.sh session cargo test --locked --features cli,oracle
+      - name: Destroy the oracle guest
+        if: always() && steps.guest.outcome != 'skipped'
+        run: ../fs-linux-test-harness/scripts/vm.sh destroy
       - name: Keep the oracle records
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fat-oracle-records
+          # .vm-share is the directory the guest sees as /share.
+          include-hidden-files: true
           path: |
-            target/fat-validation/*.fsck
-            target/fat-validation/*.manifest
-            target/fat-validation/*.recipe
-            target/fat-validation/tools.txt
-            target/fat-format/*.check
-            target/fat-format/tools.txt
-            target/fat-write/*.inspect
-            target/fat-write/tools.txt
+            rust-fs-fat/.vm-share/fat-validation/*.fsck
+            rust-fs-fat/.vm-share/fat-validation/*.manifest
+            rust-fs-fat/.vm-share/fat-validation/*.recipe
+            rust-fs-fat/.vm-share/fat-validation/tools.txt
+            rust-fs-fat/.vm-share/fat-format/*.check
+            rust-fs-fat/.vm-share/fat-format/tools.txt
+            rust-fs-fat/.vm-share/fat-write/*.inspect
+            rust-fs-fat/.vm-share/fat-write/tools.txt
           if-no-files-found: ignore
 
   # THE COMMAND-LINE TOOL AS INSTALLED, and the release tarball built from it,

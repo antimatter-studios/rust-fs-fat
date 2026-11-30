@@ -1,8 +1,8 @@
 //! What the oracle-backed tests share: the images `validation/generate.sh`
 //! builds with mkfs.fat, the kernel's vfat driver and mtools, and the records
 //! the independent tools left beside them. Each test binary that includes
-//! this builds the images itself (in the Linux test VM, or natively on a
-//! Linux CI runner), and FAILS, never skips, when it cannot.
+//! this builds the images itself in the Linux test VM, and FAILS, never skips,
+//! when it cannot.
 #![cfg(feature = "oracle")]
 #![allow(dead_code)]
 
@@ -23,25 +23,13 @@ pub fn fixtures() -> &'static Path {
             return PathBuf::from(dir);
         }
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let in_guest = std::env::var("FLTH_GUEST").as_deref() == Ok("1");
-        let native = in_guest || std::env::var("FAT_ORACLE_NATIVE").as_deref() == Ok("1");
-        let (out, status) = if native {
-            let out = if in_guest {
-                PathBuf::from("/share/fat-validation")
-            } else {
-                root.join("target/fat-validation")
-            };
-            let script = root.join("validation/generate.sh");
-            let mut command = if is_root() {
-                let mut c = Command::new("bash");
-                c.arg(&script);
-                c
-            } else {
-                let mut c = Command::new("sudo");
-                c.args(["-n", "bash"]).arg(&script);
-                c
-            };
-            (out.clone(), command.arg(&out).status())
+        let (out, status) = if in_guest() {
+            let out = PathBuf::from("/share/fat-validation");
+            let status = Command::new("bash")
+                .arg(root.join("validation/generate.sh"))
+                .arg(&out)
+                .status();
+            (out, status)
         } else {
             let vm = std::env::var("FLTH_VM")
                 .map(PathBuf::from)
@@ -61,19 +49,16 @@ pub fn fixtures() -> &'static Path {
                 "cannot build the independent-oracle images ({other:?}). They need mkfs.fat, \
                  fsck.fat, mtools and the kernel's vfat driver, which `chore test:oracle` \
                  provides in the Linux test VM (task vm:up, then this test through \
-                 `vm.sh session`). On Linux CI set FAT_ORACLE_NATIVE=1 with root and the \
-                 packages dosfstools and mtools."
+                 `vm.sh session`)."
             ),
         }
     })
 }
 
-pub fn is_root() -> bool {
-    Command::new("id")
-        .arg("-u")
-        .output()
-        .map(|o| o.stdout == b"0\n")
-        .unwrap_or(false)
+/// Whether the tests themselves run inside the Linux test VM, as root, where
+/// the tools are run directly.
+fn in_guest() -> bool {
+    std::env::var("FLTH_GUEST").as_deref() == Ok("1")
 }
 
 pub fn image(name: &str) -> PathBuf {
@@ -117,12 +102,9 @@ pub fn assert_unwritten(name: &str, before: &FileVolume) {
     );
 }
 
-/// What `command` prints where the oracles are: in the Linux test VM, or
-/// directly on a Linux CI runner (`FAT_ORACLE_NATIVE=1`, or inside the guest).
+/// What `command` prints where the oracles are: in the Linux test VM.
 pub fn oracle_output(command: &str) -> String {
-    let native = std::env::var("FLTH_GUEST").as_deref() == Ok("1")
-        || std::env::var("FAT_ORACLE_NATIVE").as_deref() == Ok("1");
-    let output = if native {
+    let output = if in_guest() {
         Command::new("bash").args(["-c", command]).output()
     } else {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

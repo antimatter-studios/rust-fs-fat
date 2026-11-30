@@ -265,7 +265,8 @@ cluster chains including fragmented files, and that nothing is written. `tests/c
 runs the command-line tool as a process on the same images and compares it with the same
 oracles; `tests/cli.rs` and `tests/cli/` run it on two small volumes formatted by
 `mkfs.fat` and filled by mtools (`validation/make-cli-samples.sh`). The oracle tests run in
-the Linux test VM (`chore test:oracle`) and in CI's `oracle` job. The formatter is checked the same way by
+the Linux test VM of `fs-linux-test-harness`, both by `chore test:oracle` and by CI's `oracle` job.
+The formatter is checked the same way by
 `tests/format_oracle.rs` (see Formatting).
 
 `tests/independent_validation.rs` also reads each formatter-built FAT12, FAT16 and FAT32
@@ -287,7 +288,7 @@ media.
 ### Writing
 
 Volumes this driver formats and writes are checked by implementations that do not share its code.
-`validation/inspect-image.sh` (Linux test VM or a Linux runner) takes each image after a clean close
+`validation/inspect-image.sh` (Linux test VM) takes each image after a clean close
 and records what `fsck.fat -n` (dosfstools), the Linux kernel's vfat driver (a read-only loop mount) and
 mtools (`mcopy`, `mdir`) make of it; `tests/write_oracle.rs` requires all three to accept it and to agree
 with the driver on every name, size, content hash, modification time, creation time (to the 10 ms the

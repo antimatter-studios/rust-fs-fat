@@ -1,10 +1,10 @@
 //! Running the independent tools from a test.
 //!
 //! The tools (dosfstools, mtools, the kernel's vfat driver) live in the Linux
-//! test VM, or natively on a Linux CI runner. A test writes its images into
-//! [`work_dir`] and asks [`exec`] to run something where the tools are. A test
-//! that cannot reach them FAILS and names the task that provides them; it does
-//! not skip.
+//! test VM, on a developer machine and in CI alike. A test writes its images
+//! into [`work_dir`] and asks [`exec`] to run something where the tools are. A
+//! test that cannot reach them FAILS and names the task that provides them; it
+//! does not skip.
 #![allow(dead_code)]
 
 pub mod scenario;
@@ -19,8 +19,6 @@ use std::sync::Mutex;
 pub enum Mode {
     /// Inside the VM (`FLTH_GUEST=1`): run directly.
     Guest,
-    /// On a Linux host with the tools and root (`FAT_ORACLE_NATIVE=1`).
-    Native,
     /// On the host, with the tools in the VM (`chore test:oracle`).
     Vm,
 }
@@ -28,8 +26,6 @@ pub enum Mode {
 pub fn mode() -> Mode {
     if std::env::var("FLTH_GUEST").as_deref() == Ok("1") {
         Mode::Guest
-    } else if std::env::var("FAT_ORACLE_NATIVE").as_deref() == Ok("1") {
-        Mode::Native
     } else {
         Mode::Vm
     }
@@ -43,7 +39,6 @@ fn root() -> PathBuf {
 pub fn work_dir(name: &str) -> PathBuf {
     let dir = match mode() {
         Mode::Guest => PathBuf::from("/share").join(name),
-        Mode::Native => root().join("target").join(name),
         Mode::Vm => root().join(".vm-share").join(name),
     };
     std::fs::create_dir_all(&dir).expect("create the oracle work directory");
@@ -55,10 +50,7 @@ pub fn tool_path(name: &str, file: &Path) -> String {
     let relative = file
         .strip_prefix(work_dir(name))
         .expect("the file is under the work directory");
-    match mode() {
-        Mode::Vm | Mode::Guest => format!("/share/{name}/{}", relative.display()),
-        Mode::Native => file.display().to_string(),
-    }
+    format!("/share/{name}/{}", relative.display())
 }
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -74,16 +66,6 @@ pub fn exec(command: &str) -> Output {
             .args(["-c", command])
             .current_dir("/repo")
             .output(),
-        Mode::Native => {
-            let mut c = if is_root() {
-                Command::new("bash")
-            } else {
-                let mut c = Command::new("sudo");
-                c.args(["-n", "bash"]);
-                c
-            };
-            c.args(["-c", command]).current_dir(root()).output()
-        }
         Mode::Vm => {
             let vm = std::env::var("FLTH_VM")
                 .map(PathBuf::from)
@@ -119,17 +101,8 @@ pub fn unavailable(why: &str) -> String {
     format!(
         "the independent oracles cannot run ({why}). They need dosfstools, mtools and the \
          kernel's vfat driver, which `chore test:oracle` provides in the Linux test VM \
-         (task vm:up, then the tests through `vm.sh session`). On Linux CI set \
-         FAT_ORACLE_NATIVE=1 with root and the packages dosfstools and mtools."
+         (task vm:up, then the tests through `vm.sh session`)."
     )
-}
-
-fn is_root() -> bool {
-    Command::new("id")
-        .arg("-u")
-        .output()
-        .map(|o| o.stdout == b"0\n")
-        .unwrap_or(false)
 }
 
 /// What `validation/check-image.sh` recorded about one image.
