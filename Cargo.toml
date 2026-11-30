@@ -98,3 +98,8 @@ required-features = ["cli"]
 name = "cli_independent"
 path = "tests/cli_independent.rs"
 required-features = ["cli", "oracle"]
+
+# CI compiles each integration test in this profile. Debug info dominates
+# those executables; assertions and overflow checks remain enabled.
+[profile.test]
+debug = false
