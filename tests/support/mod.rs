@@ -59,7 +59,6 @@ impl Disk {
             disk.fill(0, len, fill);
         }
         disk
-
     }
 
     fn from_volume(volume: FileVolume) -> Self {
@@ -104,7 +103,6 @@ impl Disk {
     }
 
     /// An independent copy on disk with fresh counters: the volume as it is
-
     /// now, to compare with later or to damage on its own.
     pub fn snapshot(&self) -> Disk {
         Self::from_volume(self.0.volume.snapshot())
