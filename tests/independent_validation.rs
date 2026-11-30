@@ -426,8 +426,7 @@ fn damaged_boot_metadata_is_refused_by_volume_but_readable_raw() {
             let mut chunk = vec![0u8; 1 << 20];
             while offset < before.len() {
                 let n = (chunk.len() as u64).min(before.len() - offset) as usize;
-                raw.read_volume_bytes(offset, &mut chunk[..n])
-                    .unwrap();
+                raw.read_volume_bytes(offset, &mut chunk[..n]).unwrap();
                 assert!(
                     chunk[..n] == before.read(offset, n),
                     "{name}: raw bytes at {offset}"
