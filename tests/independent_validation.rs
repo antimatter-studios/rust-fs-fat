@@ -132,7 +132,7 @@ fn partitioned_mkfs_images_match_the_independent_views_at_a_physical_offset() {
     const PARTITION_OFFSET: u64 = 1024 * 1024;
     for (base, kind) in KINDS {
         let partitioned = format!("{base}-partitioned");
-        let before = std::fs::read(image(&partitioned)).unwrap();
+        let before = snapshot(&partitioned);
         let volume = open_path(&image(&partitioned), PARTITION_OFFSET)
             .unwrap_or_else(|e| panic!("open {partitioned} at {PARTITION_OFFSET}: {e}"));
         assert_eq!(volume.boot().kind, kind, "{partitioned}: variant");
@@ -165,9 +165,8 @@ fn partitioned_mkfs_images_match_the_independent_views_at_a_physical_offset() {
             );
         }
         drop(volume);
-        assert_eq!(
-            std::fs::read(image(&partitioned)).unwrap(),
-            before,
+        assert!(
+            common::files::same_file(&image(&partitioned), before.path()),
             "{partitioned}: read wrote to source"
         );
     }
@@ -422,21 +421,20 @@ fn damaged_boot_metadata_is_refused_by_volume_but_readable_raw() {
                 0,
             )
             .unwrap();
-            assert_eq!(raw.size_bytes(), before.len() as u64);
-            let mut offset = 0usize;
+            assert_eq!(raw.size_bytes(), before.len());
+            let mut offset = 0u64;
             let mut chunk = vec![0u8; 1 << 20];
             while offset < before.len() {
-                let n = chunk.len().min(before.len() - offset);
-                raw.read_volume_bytes(offset as u64, &mut chunk[..n])
-                    .unwrap();
+                let n = (chunk.len() as u64).min(before.len() - offset) as usize;
+                raw.read_volume_bytes(offset, &mut chunk[..n]).unwrap();
                 assert!(
-                    chunk[..n] == before[offset..offset + n],
+                    chunk[..n] == before.read(offset, n),
                     "{name}: raw bytes at {offset}"
                 );
-                offset += n;
+                offset += n as u64;
             }
             assert!(raw
-                .read_volume_bytes(before.len() as u64 - 1, &mut [0; 2])
+                .read_volume_bytes(before.len() - 1, &mut [0; 2])
                 .is_err());
             assert_unwritten(&name, &before);
         }
@@ -471,11 +469,10 @@ fn a_missing_boot_signature_opens_and_matches_what_fsck_the_kernel_and_mtools_se
         let fsck = text(&name, "fsck").to_lowercase();
         assert!(!fsck.contains("signature"), "{name}: {fsck}");
         // The damage is real: byte 510 and 511 are not the signature.
-        let image_bytes = &before;
-        assert_eq!(&image_bytes[510..512], &[0, 0], "{name}");
+        assert_eq!(before.read(510, 2), [0, 0], "{name}");
         if kind == FatKind::Fat32 {
             // The backup boot sector at sector 6 still carries one.
-            assert_eq!(&image_bytes[6 * 512 + 510..6 * 512 + 512], &[0x55, 0xAA]);
+            assert_eq!(before.read(6 * 512 + 510, 2), [0x55, 0xAA]);
         }
 
         // The driver opens it, says what is wrong, and reads what they read.
@@ -550,7 +547,7 @@ fn a_missing_signature_does_not_excuse_geometry_the_oracles_refuse_or_the_driver
         let before = snapshot(&name);
         let error = open_path(&image(&name), 0).err().expect("refused");
         assert!(
-            !error.to_string().is_empty() && before[510..512] == [0, 0],
+            !error.to_string().is_empty() && before.read(510, 2) == [0, 0],
             "{name}: {error}"
         );
         assert_unwritten(&name, &before);

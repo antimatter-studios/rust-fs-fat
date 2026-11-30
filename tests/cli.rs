@@ -15,6 +15,10 @@ use std::process::Command;
 #[path = "common/process.rs"]
 mod process;
 
+#[path = "common/files.rs"]
+mod files;
+
+use files::{copy_of, patch_at, same_file};
 use process::{fs, lines, ok, run};
 
 fn root() -> PathBuf {
@@ -29,15 +33,19 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 /// A fresh decompressed copy of a sample, checked against the digest of the
-/// volume the committed manifest describes.
+/// volume the committed manifest describes. gzip writes it straight to the
+/// file, so the volume is never held in memory.
 fn sample(name: &str, dir: &Path) -> PathBuf {
     let compressed = root().join(format!("sample-{name}.img.gz"));
-    let out = Command::new("gzip")
+    let path = dir.join(format!("{name}.img"));
+    let file = std::fs::File::create(&path).unwrap();
+    let status = Command::new("gzip")
         .arg("-dc")
         .arg(&compressed)
-        .output()
+        .stdout(file)
+        .status()
         .unwrap_or_else(|e| panic!("gzip is needed to unpack {}: {e}", compressed.display()));
-    assert!(out.status.success(), "gzip -dc {}", compressed.display());
+    assert!(status.success(), "gzip -dc {}", compressed.display());
     let digests = std::fs::read_to_string(root().join("samples.sha256")).unwrap();
     let want = digests
         .lines()
@@ -48,18 +56,16 @@ fn sample(name: &str, dir: &Path) -> PathBuf {
         .unwrap()
         .to_string();
     assert_eq!(
-        sha256(&out.stdout),
+        sha256(&path),
         want,
         "sample-{name}.img.gz is not the volume samples.sha256 names"
     );
-    let path = dir.join(format!("{name}.img"));
-    std::fs::write(&path, &out.stdout).unwrap();
     path
 }
 
-fn sha256(bytes: &[u8]) -> String {
-    use std::io::Write;
-    let mut child = Command::new(if cfg!(target_os = "macos") {
+/// The digest of the file at `path`, which the tool reads itself.
+fn sha256(path: &Path) -> String {
+    let out = Command::new(if cfg!(target_os = "macos") {
         "shasum"
     } else {
         "sha256sum"
@@ -69,12 +75,10 @@ fn sha256(bytes: &[u8]) -> String {
     } else {
         vec![]
     })
-    .stdin(std::process::Stdio::piped())
-    .stdout(std::process::Stdio::piped())
-    .spawn()
+    .arg(path)
+    .output()
     .expect("sha256sum or shasum");
-    child.stdin.take().unwrap().write_all(bytes).unwrap();
-    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "sha256 of {}", path.display());
     String::from_utf8(out.stdout)
         .unwrap()
         .split_whitespace()
@@ -308,9 +312,8 @@ fn scan_finds_the_deleted_record_and_its_cleared_chain_reads_as_free() {
 fn a_damaged_boot_sector_is_inspected_and_the_backup_reads_the_volume() {
     let dir = scratch("damaged");
     let image = sample("fat32", &dir);
-    let mut bytes = std::fs::read(&image).unwrap();
-    bytes[..512].fill(0);
-    std::fs::write(&image, &bytes).unwrap();
+    patch_at(&image, 0, &[0; 512]);
+    let bytes = copy_of(&image);
 
     let info = ok(fs(&image, &["info", "--text"]));
     assert!(info.contains("valid: false"), "{info}");
@@ -330,11 +333,7 @@ fn a_damaged_boot_sector_is_inspected_and_the_backup_reads_the_volume() {
     assert!(listed.iter().any(|e| e["name"] == "README.TXT"));
     let cat = fs(&image, &["--boot-sector", "6", "cat", "/README.TXT"]);
     assert_eq!(cat.stdout, content("README.TXT"));
-    assert_eq!(
-        std::fs::read(&image).unwrap(),
-        bytes,
-        "the image was written"
-    );
+    assert!(same_file(&image, bytes.path()), "the image was written");
 }
 
 #[test]
@@ -375,7 +374,7 @@ fn nothing_writes_the_image_not_even_a_read_only_one() {
     let dir = scratch("readonly");
     for (name, _) in SAMPLES {
         let image = sample(name, &dir);
-        let before = std::fs::read(&image).unwrap();
+        let before = copy_of(&image);
         let mut permissions = std::fs::metadata(&image).unwrap().permissions();
         permissions.set_readonly(true);
         std::fs::set_permissions(&image, permissions).unwrap();
@@ -397,11 +396,7 @@ fn nothing_writes_the_image_not_even_a_read_only_one() {
                 String::from_utf8_lossy(&out.stderr)
             );
         }
-        assert_eq!(
-            std::fs::read(&image).unwrap(),
-            before,
-            "{name}: image changed"
-        );
+        assert!(same_file(&image, before.path()), "{name}: image changed");
     }
 }
 
@@ -419,14 +414,12 @@ fn a_missing_boot_signature_is_read_with_a_warning_and_info_reports_it() {
     let dir = scratch("nosig");
     for (name, variant) in [("fat12", "FAT12"), ("fat32", "FAT32")] {
         let image = sample(name, &dir);
-        let signed = std::fs::read(&image).unwrap();
         let listing = fs(&image, &["ls", "-R", "/", "--text"]);
         let readme = fs(&image, &["cat", "/README.TXT"]);
         assert!(warnings_of(&listing).is_empty(), "{name}: a signed volume");
 
-        let mut bytes = signed.clone();
-        bytes[510..512].fill(0);
-        std::fs::write(&image, &bytes).unwrap();
+        patch_at(&image, 510, &[0; 2]);
+        let bytes = copy_of(&image);
 
         let info = ok(fs(&image, &["info", "--text"]));
         assert!(info.contains("valid: true"), "{name}: {info}");
@@ -480,7 +473,7 @@ fn a_missing_boot_signature_is_read_with_a_warning_and_info_reports_it() {
             assert!(warnings_of(&through).is_empty(), "{:?}", through.stderr);
             assert_eq!(through.stdout, readme.stdout);
         }
-        assert_eq!(std::fs::read(&image).unwrap(), bytes, "{name}: written");
+        assert!(same_file(&image, bytes.path()), "{name}: written");
     }
 }
 
@@ -488,10 +481,9 @@ fn a_missing_boot_signature_is_read_with_a_warning_and_info_reports_it() {
 fn a_missing_signature_does_not_excuse_a_boot_sector_that_is_not_one() {
     let dir = scratch("nosig-refused");
     let image = sample("fat12", &dir);
-    let mut bytes = std::fs::read(&image).unwrap();
-    bytes[510..512].fill(0);
-    bytes[11..13].fill(0);
-    std::fs::write(&image, &bytes).unwrap();
+    patch_at(&image, 510, &[0; 2]);
+    patch_at(&image, 11, &[0; 2]);
+    let bytes = copy_of(&image);
 
     let info = ok(fs(&image, &["info", "--text"]));
     assert!(info.contains("valid: false"), "{info}");
@@ -499,5 +491,5 @@ fn a_missing_signature_does_not_excuse_a_boot_sector_that_is_not_one() {
     assert_eq!(refused.status.code(), Some(4));
     assert!(refused.stdout.is_empty());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("signature"));
-    assert_eq!(std::fs::read(&image).unwrap(), bytes);
+    assert!(same_file(&image, bytes.path()));
 }

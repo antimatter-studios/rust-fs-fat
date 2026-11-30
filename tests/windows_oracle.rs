@@ -16,6 +16,10 @@
 
 mod oracle;
 
+#[path = "common/files.rs"]
+mod files;
+
+use files::{patch_at, read_at};
 use fs_fat32::mkfs::format_path;
 use fs_fat32::timestamp::FatTimestamp;
 use fs_fat32::FatKind;
@@ -26,7 +30,8 @@ use std::process::Command;
 
 static VM: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-type Damage = Box<dyn Fn(&mut Vec<u8>)>;
+/// A named way of damaging the image file at a path, in place.
+type Damage = Box<dyn Fn(&Path)>;
 
 const OFFSET: u64 = 1024 * 1024;
 
@@ -132,9 +137,9 @@ fn make_disk(path: &Path, kind: FatKind) {
 }
 
 /// The disk as a fixed VHD: the raw image followed by the 512-byte footer.
+/// The image is copied file to file, never held in memory.
 fn write_vhd(image: &Path, vhd: &Path) {
-    let mut data = std::fs::read(image).unwrap();
-    let size = data.len() as u64;
+    let size = std::fs::copy(image, vhd).unwrap();
     let sectors = size / 512;
     // CHS geometry as the VHD specification computes it.
     let total = sectors.min(65535 * 16 * 255);
@@ -177,8 +182,7 @@ fn write_vhd(image: &Path, vhd: &Path) {
     ]);
     let sum: u32 = footer.iter().map(|b| u32::from(*b)).sum();
     footer[64..68].copy_from_slice(&(!sum).to_be_bytes());
-    data.extend_from_slice(&footer);
-    std::fs::write(vhd, data).unwrap();
+    patch_at(vhd, size, &footer);
 }
 
 fn local_time(stamp: FatTimestamp) -> String {
@@ -362,8 +366,13 @@ fn windows_chkdsk_accepts_volumes_the_driver_wrote() {
             .filter(|(_, k, _)| *k == kind)
             .map(|(_, _, vhd)| {
                 let copy = vhd.with_extension("check.img");
-                let bytes = std::fs::read(vhd).unwrap();
-                std::fs::write(&copy, &bytes[..bytes.len() - 512]).unwrap();
+                let len = std::fs::copy(vhd, &copy).unwrap();
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&copy)
+                    .unwrap()
+                    .set_len(len - 512)
+                    .unwrap();
                 view(&copy, OFFSET)
             })
             .collect();
@@ -396,36 +405,33 @@ fn windows_chkdsk_does_reject_damage_to_a_volume_the_driver_wrote() {
         .write(&file, 0, &oracle::scenario::pattern(20_000, 1))
         .unwrap();
     volume.unmount().unwrap();
-    let bytes = std::fs::read(&image).unwrap();
-    let volume_at = OFFSET as usize;
-    let word =
-        |at: usize| u16::from_le_bytes([bytes[volume_at + at], bytes[volume_at + at + 1]]) as usize;
+    let boot = read_at(&image, OFFSET, 512);
+    let word = |at: usize| u16::from_le_bytes([boot[at], boot[at + 1]]) as usize;
     let (reserved, root_entries, fat_sectors, fats) =
-        (word(14), word(17), word(22), bytes[volume_at + 16] as usize);
-    let root = volume_at + (reserved + fats * fat_sectors) * 512;
-    let entry = (0..root_entries)
-        .map(|i| root + i * 32)
-        .find(|at| &bytes[*at..*at + 6] == b"VICTIM")
+        (word(14), word(17), word(22), boot[16] as usize);
+    let root = OFFSET as usize + (reserved + fats * fat_sectors) * 512;
+    let directory = read_at(&image, root as u64, root_entries * 32);
+    let slot = (0..root_entries)
+        .find(|i| &directory[i * 32..i * 32 + 6] == b"VICTIM")
         .expect("the file's entry");
-    let first = u16::from_le_bytes([bytes[entry + 26], bytes[entry + 27]]) as usize;
-    let fat0 = volume_at + reserved * 512;
+    let entry = root + slot * 32;
+    let first = u16::from_le_bytes([directory[slot * 32 + 26], directory[slot * 32 + 27]]) as usize;
+    let fat0 = OFFSET as usize + reserved * 512;
     let damages: [(&str, Damage); 2] = [
         (
             "a file's chain cut short",
-            Box::new(move |b| {
-                b[fat0 + first * 2..fat0 + first * 2 + 2].copy_from_slice(&[0xFF, 0xFF])
-            }),
+            Box::new(move |p| patch_at(p, (fat0 + first * 2) as u64, &[0xFF, 0xFF])),
         ),
         (
             "a file's size larger than its chain",
-            Box::new(move |b| b[entry + 28..entry + 32].copy_from_slice(&900_000u32.to_le_bytes())),
+            Box::new(move |p| patch_at(p, (entry + 28) as u64, &900_000u32.to_le_bytes())),
         ),
     ];
     for (what, damage) in damages {
-        let mut damaged = bytes.clone();
-        damage(&mut damaged);
         let path = dir.join("damage-case.img");
-        std::fs::write(&path, damaged).unwrap();
+        std::fs::copy(&image, &path).unwrap();
+        damage(&path);
+
         let vhd = dir.join("damage-case.vhd");
         write_vhd(&path, &vhd);
         let record = run_windows(&vhd);

@@ -6,6 +6,9 @@
 #![cfg(feature = "oracle")]
 #![allow(dead_code)]
 
+pub mod files;
+
+use fs_core::test_support::FileVolume;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -102,14 +105,14 @@ pub fn records(name: &str, extension: &str) -> BTreeMap<String, Vec<Vec<String>>
     map
 }
 
-/// Bytes of the whole image, to prove a read left it untouched.
-pub fn snapshot(name: &str) -> Vec<u8> {
-    std::fs::read(image(name)).unwrap()
+/// A copy of the whole image on disk, to prove a read left it untouched.
+pub fn snapshot(name: &str) -> FileVolume {
+    files::copy_of(&image(name))
 }
 
-pub fn assert_unwritten(name: &str, before: &[u8]) {
+pub fn assert_unwritten(name: &str, before: &FileVolume) {
     assert!(
-        before == snapshot(name).as_slice(),
+        files::same_file(&image(name), before.path()),
         "{name}: the image changed while it was only read"
     );
 }

@@ -36,6 +36,9 @@ jobs:
           components: rustfmt, clippy
       - name: Check formatting
         run: cargo fmt --all -- --check
+      # Every test keeps its disk images in files, never in memory.
+      - name: Disk images stay on disk
+        run: bash scripts/check-images-on-disk.sh
       - name: Lint
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Lint the command-line tool
@@ -105,8 +108,8 @@ jobs:
     # natively as root on a Linux runner; locally the same tests run in the
     # Linux test VM through `chore test:oracle`.
     name: Independent oracles
-    needs: oracle-gate
-    runs-on: ${{ needs.oracle-gate.outputs.runner }}
+    # Stopgap: hosted runners allow the native oracle to load kernel modules.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

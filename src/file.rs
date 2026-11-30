@@ -147,41 +147,26 @@ impl<Device: BlockRead> Volume<Device> {
 mod tests {
     use super::*;
     use crate::volume::VolumeAPI;
+    use fs_core::test_support::FileVolume;
 
-    struct TestDisk(Vec<u8>);
+    /// A volume of `sectors` sectors on disk, reading as zeros until written.
+    fn volume_of(sectors: u64) -> FileVolume {
+        FileVolume::new("fat-file-unit", sectors * 512)
+    }
 
-    impl BlockRead for TestDisk {
-        fn read_at(&self, offset: u64, output: &mut [u8]) -> fs_core::Result<()> {
-            let start = usize::try_from(offset).map_err(|_| fs_core::Error::OutOfBounds {
-                offset,
-                len: output.len() as u64,
-                size: self.0.len() as u64,
-            })?;
-            let end = start
-                .checked_add(output.len())
-                .ok_or(fs_core::Error::OutOfBounds {
-                    offset,
-                    len: output.len() as u64,
-                    size: self.0.len() as u64,
-                })?;
-            let data = self.0.get(start..end).ok_or(fs_core::Error::OutOfBounds {
-                offset,
-                len: output.len() as u64,
-                size: self.0.len() as u64,
-            })?;
-            output.copy_from_slice(data);
-            Ok(())
-        }
-
-        fn size_bytes(&self) -> u64 {
-            self.0.len() as u64
-        }
+    /// A directory entry for a file of `size` bytes from `first`.
+    fn entry(name: &[u8; 11], first: u16, size: u32) -> [u8; 32] {
+        let mut raw = [0u8; 32];
+        raw[..11].copy_from_slice(name);
+        raw[11] = 0x20;
+        raw[26..28].copy_from_slice(&first.to_le_bytes());
+        raw[28..32].copy_from_slice(&size.to_le_bytes());
+        raw
     }
 
     #[test]
     fn file_api_lists_and_reads_a_fat12_root_file() {
-        let mut bytes = vec![0; 4000 * 512];
-        let boot = &mut bytes[..512];
+        let mut boot = [0u8; 512];
         boot[11..13].copy_from_slice(&512u16.to_le_bytes());
         boot[13] = 1;
         boot[14..16].copy_from_slice(&1u16.to_le_bytes());
@@ -190,16 +175,13 @@ mod tests {
         boot[19..21].copy_from_slice(&4000u16.to_le_bytes());
         boot[22..24].copy_from_slice(&12u16.to_le_bytes());
         boot[510..512].copy_from_slice(&[0x55, 0xAA]);
-        let fat = &mut bytes[512..512 + 12 * 512];
-        fat[0..5].copy_from_slice(&[0xF8, 0xFF, 0xFF, 0xFF, 0x0F]);
-        let root = &mut bytes[25 * 512..25 * 512 + 512];
-        root[..11].copy_from_slice(b"HELLO   TXT");
-        root[11] = 0x20;
-        root[26..28].copy_from_slice(&2u16.to_le_bytes());
-        root[28..32].copy_from_slice(&5u32.to_le_bytes());
-        bytes[39 * 512..39 * 512 + 5].copy_from_slice(b"hello");
+        let image = volume_of(4000);
+        image.write(0, &boot);
+        image.write(512, &[0xF8, 0xFF, 0xFF, 0xFF, 0x0F]);
+        image.write(25 * 512, &entry(b"HELLO   TXT", 2, 5));
+        image.write(39 * 512, b"hello");
 
-        let volume = Volume::open(TestDisk(bytes)).unwrap();
+        let volume = Volume::open(image.read_only()).unwrap();
         let root = volume.root_directory().unwrap();
         assert_eq!(root[0].name, "HELLO.TXT");
         let file = volume.open_file(&root[0]).unwrap();
@@ -210,8 +192,7 @@ mod tests {
 
     #[test]
     fn file_api_reads_fat16_fixed_root_and_fat32_cluster_root() {
-        let mut fat16 = vec![0; 5000 * 512];
-        let boot = &mut fat16[..512];
+        let mut boot = [0u8; 512];
         boot[11..13].copy_from_slice(&512u16.to_le_bytes());
         boot[13] = 1;
         boot[14..16].copy_from_slice(&1u16.to_le_bytes());
@@ -220,24 +201,21 @@ mod tests {
         boot[19..21].copy_from_slice(&5000u16.to_le_bytes());
         boot[22..24].copy_from_slice(&20u16.to_le_bytes());
         boot[510..512].copy_from_slice(&[0x55, 0xAA]);
-        fat16[516..518].copy_from_slice(&0xFFFFu16.to_le_bytes());
-        let root = &mut fat16[41 * 512..41 * 512 + 512];
-        root[..11].copy_from_slice(b"FAT16   TXT");
-        root[11] = 0x20;
-        root[26..28].copy_from_slice(&2u16.to_le_bytes());
-        root[28..32].copy_from_slice(&5u32.to_le_bytes());
-        fat16[73 * 512..73 * 512 + 7].copy_from_slice(b"sixteen");
+        let fat16 = volume_of(5000);
+        fat16.write(0, &boot);
+        fat16.write(516, &0xFFFFu16.to_le_bytes());
+        fat16.write(41 * 512, &entry(b"FAT16   TXT", 2, 5));
+        fat16.write(73 * 512, b"sixteen");
 
-        let volume = Volume::open(TestDisk(fat16)).unwrap();
+        let volume = Volume::open(fat16.read_only()).unwrap();
         assert_eq!(volume.boot().kind, crate::FatKind::Fat16);
-        let entry = volume.root_directory().unwrap().remove(0);
-        let file = volume.open_file(&entry).unwrap();
+        let entry16 = volume.root_directory().unwrap().remove(0);
+        let file = volume.open_file(&entry16).unwrap();
         let mut content = [0; 5];
         file.read_at(0, &mut content).unwrap();
         assert_eq!(&content, b"sixte");
 
-        let mut fat32 = vec![0; 67_000 * 512];
-        let boot = &mut fat32[..512];
+        let mut boot = [0u8; 512];
         boot[11..13].copy_from_slice(&512u16.to_le_bytes());
         boot[13] = 1;
         boot[14..16].copy_from_slice(&32u16.to_le_bytes());
@@ -247,20 +225,18 @@ mod tests {
         boot[44..48].copy_from_slice(&2u32.to_le_bytes());
         boot[510..512].copy_from_slice(&[0x55, 0xAA]);
         let fat_start = 32 * 512;
-        fat32[fat_start + 8..fat_start + 12].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
-        fat32[fat_start + 12..fat_start + 16].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
         let root_sector = 32 + 2 * 520;
-        let root = &mut fat32[root_sector * 512..root_sector * 512 + 512];
-        root[..11].copy_from_slice(b"FAT32   TXT");
-        root[11] = 0x20;
-        root[26..28].copy_from_slice(&3u16.to_le_bytes());
-        root[28..32].copy_from_slice(&5u32.to_le_bytes());
-        fat32[(root_sector + 1) * 512..(root_sector + 1) * 512 + 6].copy_from_slice(b"thirty");
+        let fat32 = volume_of(67_000);
+        fat32.write(0, &boot);
+        fat32.write(fat_start + 8, &0x0FFF_FFFFu32.to_le_bytes());
+        fat32.write(fat_start + 12, &0x0FFF_FFFFu32.to_le_bytes());
+        fat32.write(root_sector * 512, &entry(b"FAT32   TXT", 3, 5));
+        fat32.write((root_sector + 1) * 512, b"thirty");
 
-        let volume = Volume::open(TestDisk(fat32)).unwrap();
+        let volume = Volume::open(fat32.read_only()).unwrap();
         assert_eq!(volume.boot().kind, crate::FatKind::Fat32);
-        let entry = volume.root_directory().unwrap().remove(0);
-        let file = volume.open_file(&entry).unwrap();
+        let entry32 = volume.root_directory().unwrap().remove(0);
+        let file = volume.open_file(&entry32).unwrap();
         let mut content = [0; 5];
         file.read_at(0, &mut content).unwrap();
         assert_eq!(&content, b"thirt");
@@ -268,7 +244,10 @@ mod tests {
 
     #[test]
     fn raw_volume_api_reads_bytes_without_a_valid_boot_sector() {
-        let raw = crate::RawVolume::open(TestDisk(vec![0xA5; 512]));
+        let image = volume_of(1);
+        image.write(0, &[0xA5; 512]);
+
+        let raw = crate::RawVolume::open(image.read_only());
         let mut bytes = [0; 4];
         raw.read_volume_bytes(10, &mut bytes).unwrap();
         assert_eq!(bytes, [0xA5; 4]);

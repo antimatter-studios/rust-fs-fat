@@ -1,9 +1,10 @@
 //! The file operations on FAT12, FAT16 and FAT32 volumes, each result checked
 //! by an independent structural check of the bytes (`support::check`), which
-//! parses the volume without the driver.
+//! parses the volume without the driver. The volumes are image files on disk.
 
 mod support;
 
+use fs_core::{FileDevice, SliceReader};
 use fs_fat32::mkfs::{format, FormatOptions};
 use fs_fat32::timestamp::FatTimestamp;
 use fs_fat32::write::{open_writable, FileHandle, WriteVolume};
@@ -22,7 +23,7 @@ fn fresh(kind: FatKind) -> Disk {
         FatKind::Fat16 => 8 * MIB,
         FatKind::Fat32 => 34 * MIB,
     };
-    let disk = Disk::new(vec![0u8; bytes]);
+    let disk = Disk::zeroed(bytes as u64);
     format(
         &disk,
         &FormatOptions {
@@ -55,7 +56,7 @@ fn later() -> FatTimestamp {
 /// The volume as an independent reader sees it, after a clean close.
 fn closed(volume: WriteVolume<Disk>, disk: &Disk) -> Report {
     volume.unmount().unwrap();
-    check(&disk.bytes(), true)
+    check(disk, true)
 }
 
 fn contents(report: &Report) -> BTreeMap<String, Option<Vec<u8>>> {
@@ -88,7 +89,7 @@ fn read_all(volume: &WriteVolume<Disk>, handle: &FileHandle) -> Vec<u8> {
 fn a_fresh_volume_passes_the_independent_check() {
     for kind in KINDS {
         let disk = fresh(kind);
-        let report = check(&disk.bytes(), true);
+        let report = check(&disk, true);
         assert!(report.tree.is_empty());
         let volume = mount(&disk);
         let expected = report.cluster_count - u32::from(kind == FatKind::Fat32);
@@ -213,9 +214,8 @@ fn eight_dot_three_names_carry_case_in_the_nt_flags_and_need_no_long_entries() {
             volume.create_file(name).unwrap();
         }
         let report = closed(volume, &disk);
-        let image = disk.bytes();
         // No long-name entries: nothing in the root has the 0x0F attribute.
-        let root = root_bytes(&image, kind);
+        let root = root_bytes(&disk, kind);
         assert!(root.chunks_exact(32).all(|e| e[11] != 0x0F), "{kind:?}");
         let mut names: Vec<&String> = report.tree.keys().collect();
         names.sort();
@@ -234,7 +234,8 @@ fn eight_dot_three_names_carry_case_in_the_nt_flags_and_need_no_long_entries() {
     }
 }
 
-fn root_bytes(image: &[u8], kind: FatKind) -> Vec<u8> {
+fn root_bytes(disk: &Disk, kind: FatKind) -> Vec<u8> {
+    let image = disk.read(0, 512);
     let report_geometry = |at: usize| u16::from_le_bytes([image[at], image[at + 1]]) as usize;
     let bps = report_geometry(11);
     let reserved = report_geometry(14);
@@ -242,12 +243,12 @@ fn root_bytes(image: &[u8], kind: FatKind) -> Vec<u8> {
     if kind == FatKind::Fat32 {
         let spf = u32::from_le_bytes(image[36..40].try_into().unwrap()) as usize;
         let start = (reserved + fats * spf) * bps;
-        image[start..start + bps * image[13] as usize].to_vec()
+        disk.read(start as u64, bps * image[13] as usize)
     } else {
         let spf = report_geometry(22);
         let entries = report_geometry(17);
         let start = (reserved + fats * spf) * bps;
-        image[start..start + entries * 32].to_vec()
+        disk.read(start as u64, entries * 32)
     }
 }
 
@@ -352,7 +353,7 @@ fn bad_names_are_refused_before_anything_is_written() {
     let disk = fresh(FatKind::Fat32);
     let mut volume = mount(&disk);
     volume.create_file("ok.txt").unwrap();
-    let before = disk.bytes();
+    let before = disk.snapshot();
     for name in [
         "a:b", "a*b", "a?b", "a<b", "a>b", "a|b", "a\"b", "trail.", "trail ", "a\tb", "a\\b",
     ] {
@@ -361,7 +362,7 @@ fn bad_names_are_refused_before_anything_is_written() {
             "{name:?}"
         );
     }
-    assert_eq!(disk.bytes(), before);
+    disk.assert_same(&before, "a refused name");
     closed(volume, &disk);
 }
 
@@ -603,16 +604,15 @@ fn a_full_fixed_root_directory_is_refused_and_nothing_changes() {
         );
         let entries = if kind == FatKind::Fat12 { 224 } else { 512 };
         assert_eq!(made, entries, "{kind:?}: every root slot is usable");
-        let before = disk.bytes();
+        let before = disk.snapshot();
         assert!(matches!(
             volume.create_file("one more"),
             Err(Error::RootDirectoryFull)
         ));
         assert!(matches!(volume.mkdir("dir"), Err(Error::RootDirectoryFull)));
-        assert_eq!(
-            disk.bytes(),
-            before,
-            "{kind:?}: a refused create writes nothing"
+        disk.assert_same(
+            &before,
+            &format!("{kind:?}: a refused create writes nothing"),
         );
         // Subdirectories are not limited by the fixed root.
         let free = volume.free_clusters();
@@ -644,15 +644,15 @@ fn a_full_volume_is_refused_cleanly_and_the_volume_stays_consistent() {
         // The failed write changed nothing: the file has what was written.
         assert_eq!(volume.len(&big).unwrap(), written);
         let free = volume.free_clusters();
-        let before = disk.bytes();
+        let before = disk.snapshot();
         // Fewer than a chunk may still fit; fill the rest a cluster at a time.
         for _ in 0..free {
             volume.write(&big, written, &[1u8; 512]).unwrap();
             written += 512;
         }
         assert_eq!(volume.free_clusters(), 0);
-        let before_full = disk.bytes();
-        assert_ne!(before, before_full);
+        let before_full = disk.snapshot();
+        assert!(!before.same_as(&before_full));
         assert!(matches!(
             volume.write(&big, written, b"x"),
             Err(Error::VolumeFull)
@@ -664,8 +664,7 @@ fn a_full_volume_is_refused_cleanly_and_the_volume_stays_consistent() {
         ));
         // Creating an empty file needs no cluster, as long as the directory has room.
         volume.create_file("empty.txt").unwrap();
-        let after = disk.bytes();
-        assert!(after != before_full);
+        assert!(!disk.same_as(&before_full));
         // The refused operations wrote nothing but the empty file's entry.
         volume.unlink("big.bin").unwrap();
         let report = closed(volume, &disk);
@@ -683,7 +682,7 @@ fn fat_state_is_unchanged_by_every_refused_operation() {
     let mut volume = mount(&disk);
     let file = volume.create_file("f").unwrap();
     volume.write(&file, 0, &pattern(3000, 2)).unwrap();
-    let before = disk.bytes();
+    let before = disk.snapshot();
     assert!(matches!(
         volume.truncate(&file, u64::from(u32::MAX) + 1),
         Err(Error::FileTooLarge)
@@ -699,7 +698,7 @@ fn fat_state_is_unchanged_by_every_refused_operation() {
     assert!(matches!(volume.mkdir("f"), Err(Error::Exists)));
     assert!(matches!(volume.open("nothing"), Err(Error::NotFound)));
     assert!(matches!(volume.read_dir("f"), Err(Error::NotADirectory)));
-    assert_eq!(disk.bytes(), before);
+    disk.assert_same(&before, "a refused operation");
     closed(volume, &disk);
 }
 
@@ -884,8 +883,8 @@ fn fsinfo_counts_and_hints_follow_every_change() {
     let disk = fresh(FatKind::Fat32);
     let mut volume = mount(&disk);
     let info = |disk: &Disk| {
-        let bytes = disk.bytes();
-        let at = |o: usize| u32::from_le_bytes(bytes[512 + o..512 + o + 4].try_into().unwrap());
+        let bytes = disk.read(512, 512);
+        let at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
         (at(488), at(492))
     };
     let (free0, hint0) = info(&disk);
@@ -916,31 +915,28 @@ fn a_damaged_fsinfo_is_left_alone_and_a_wrong_count_is_corrected() {
     // A sector that is not an FSInfo is not written to.
     let disk = fresh(FatKind::Fat32);
     disk.patch(512, &[0u8; 4]);
-    let before = disk.bytes()[512..1024].to_vec();
+    let before = disk.read(512, 512);
     let mut volume = mount(&disk);
     let file = volume.create_file("f").unwrap();
     volume.write(&file, 0, &[1; 1000]).unwrap();
     volume.unmount().unwrap();
-    assert_eq!(disk.bytes()[512..1024], before[..]);
+    assert_eq!(disk.read(512, 512), before);
 }
 
 #[test]
 fn operations_on_a_volume_inside_a_larger_device() {
     let offset = 1024 * 1024;
-    let inner = fresh(FatKind::Fat16).bytes();
-    let mut bytes = vec![0xEE; offset];
-    bytes.extend_from_slice(&inner);
-    bytes.extend(vec![0xEE; 4096]);
-    let disk = Disk::new(bytes);
-    let mut volume = open_writable(disk.clone(), offset as u64).unwrap();
+    let inner = fresh(FatKind::Fat16);
+    let disk = Disk::filled(offset + inner.len() + 4096, 0xEE);
+    disk.place(offset, &inner, 0, inner.len());
+    let mut volume = open_writable(disk.clone(), offset).unwrap();
     volume.mkdir("d").unwrap();
     let file = volume.create_file("d/x.bin").unwrap();
     volume.write(&file, 0, &pattern(20_000, 9)).unwrap();
     volume.unmount().unwrap();
-    let after = disk.bytes();
-    assert!(after[..offset].iter().all(|b| *b == 0xEE));
-    assert!(after[offset + inner.len()..].iter().all(|b| *b == 0xEE));
-    let report = check(&after[offset..offset + inner.len()], true);
+    assert!(disk.all(0, offset, 0xEE));
+    assert!(disk.all(offset + inner.len(), 4096, 0xEE));
+    let report = check(&SliceReader::new(&disk, offset, inner.len()), true);
     assert_eq!(report.tree["/d/x.bin"].data, pattern(20_000, 9));
 }
 
@@ -951,10 +947,10 @@ fn a_dirty_volume_is_marked_while_operations_run_and_clean_after() {
         let mut volume = mount(&disk);
         volume.mkdir("d").unwrap();
         // Mid-operation the independent check sees the dirty marks.
-        let report = check(&disk.bytes(), false);
+        let report = check(&disk, false);
         assert_eq!(report.tree.len(), 1);
         volume.unmount().unwrap();
-        check(&disk.bytes(), true);
+        check(&disk, true);
     }
 }
 
@@ -1085,13 +1081,8 @@ fn a_long_random_sequence_agrees_with_a_model_and_the_independent_check() {
                 _ => {}
             }
             if step % 40 == 39 {
-                let report = check(
-                    &{
-                        // The volume is open and marked dirty: check the structure.
-                        disk.bytes()
-                    },
-                    false,
-                );
+                // The volume is open and marked dirty: check the structure.
+                let report = check(&disk, false);
                 assert_eq!(contents(&report), files, "{kind:?} step {step}");
             }
         }
@@ -1123,12 +1114,12 @@ fn a_large_file_written_in_big_pieces_reads_back() {
         .unwrap();
     assert_eq!(sample, pattern(MIB, 7)[100..4196]);
     let report = closed(volume, &disk);
-    let data = &report.tree["/large.bin"].data;
-    assert_eq!(data.len(), total);
+    assert_eq!(report.tree["/large.bin"].size, total as u64);
+    // Too large to hold: compared a mebibyte at a time.
     for index in 0..total / MIB {
         assert_eq!(
-            data[index * MIB..(index + 1) * MIB],
-            pattern(MIB, index as u8)[..],
+            report.read(&disk, "/large.bin", (index * MIB) as u64, MIB),
+            pattern(MIB, index as u8),
             "{index}"
         );
     }
@@ -1154,9 +1145,8 @@ fn an_image_file_is_formatted_written_and_checked_through_the_path_constructor()
     let file = volume.create_file("photos/IMG 0001.jpg").unwrap();
     volume.write(&file, 0, &pattern(123_456, 3)).unwrap();
     volume.unmount().unwrap();
-    let image = std::fs::read(&path).unwrap();
+    let report = check(&FileDevice::open(&path).unwrap(), true);
     std::fs::remove_file(&path).unwrap();
-    let report = check(&image, true);
     assert_eq!(
         report.tree["/photos/IMG 0001.jpg"].data,
         pattern(123_456, 3)

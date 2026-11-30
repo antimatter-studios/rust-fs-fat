@@ -2,9 +2,10 @@
 //! conformance`) run against FAT12, FAT16 and FAT32 volumes.
 //!
 //! The images are formatted by this crate's `mkfs` and filled through its
-//! write path, in memory: long names, a fragmented file, a directory that
-//! spans clusters, a nested tree, a deleted file. Damaged copies each leave
-//! the evidence the salvage set requires of them:
+//! write path, in image files on disk: long names, a fragmented file, a
+//! directory that spans clusters, a nested tree, a deleted file. Damaged
+//! sources, each the healthy image with its damage laid over it, leave the
+//! evidence the salvage set requires of them:
 //!
 //! - FAT32 only, sector 0 zeroed: a `Signature` finding, opened for salvage
 //!   through the backup boot sector;
@@ -19,7 +20,9 @@
 
 mod support;
 
-use fs_core::layers::conformance::salvage::{run, Damaged, Driver, Evidence};
+use fs_core::layers::conformance::salvage::{
+    run_sources, DamagedSource, Evidence, Overlay, SourceDriver,
+};
 use fs_core::layers::conformance::{
     check_damaged, check_files_against_candidates, check_healthy, Expected, Limits,
 };
@@ -27,51 +30,18 @@ use fs_core::layers::{
     CandidateKind, CandidateState, DamageKind, Extent, FileAPI, HealthState, Integrity, NodeKind,
     OpenVolume, PrimitiveAPI, SalvageAdapter, VolumeAPI,
 };
-use fs_core::BlockRead;
+use fs_core::{BlockRead, OwnedSlice};
 use fs_fat32::layers::FatAdapter;
 use fs_fat32::mkfs::{format, FormatOptions};
 use fs_fat32::write::WriteVolume;
 use fs_fat32::{Error, FatKind, Volume};
+use std::sync::Arc;
 use support::{pattern, Disk};
 
 const MIB: u64 = 1024 * 1024;
 
-/// An owned copy of an image, readable as a source.
-struct Owned(Vec<u8>);
-
-impl BlockRead for Owned {
-    fn read_at(&self, offset: u64, output: &mut [u8]) -> fs_core::Result<()> {
-        let out_of_bounds = || fs_core::Error::OutOfBounds {
-            offset,
-            len: output.len() as u64,
-            size: self.0.len() as u64,
-        };
-        let start = usize::try_from(offset).map_err(|_| out_of_bounds())?;
-        let end = start
-            .checked_add(output.len())
-            .filter(|end| *end <= self.0.len())
-            .ok_or_else(out_of_bounds)?;
-        output.copy_from_slice(&self.0[start..end]);
-        Ok(())
-    }
-
-    fn size_bytes(&self) -> u64 {
-        self.0.len() as u64
-    }
-}
-
-/// A borrowed source, for the strict API, which takes its device by value.
-struct Borrowed<'a>(&'a dyn BlockRead);
-
-impl BlockRead for Borrowed<'_> {
-    fn read_at(&self, offset: u64, output: &mut [u8]) -> fs_core::Result<()> {
-        self.0.read_at(offset, output)
-    }
-
-    fn size_bytes(&self) -> u64 {
-        self.0.size_bytes()
-    }
-}
+/// A source the conformance set hands over.
+type Source = Arc<dyn BlockRead>;
 
 const SIZES: [(FatKind, u64); 3] = [
     (FatKind::Fat12, 2 * MIB),
@@ -81,7 +51,7 @@ const SIZES: [(FatKind, u64); 3] = [
 
 /// What the images hold, for the expectations and for aiming damage.
 struct Built {
-    image: Vec<u8>,
+    image: Disk,
     kind: FatKind,
 }
 
@@ -90,7 +60,7 @@ fn long_name(index: usize) -> String {
 }
 
 fn build(kind: FatKind, size: u64) -> Built {
-    let disk = Disk::new(vec![0; size as usize]);
+    let disk = Disk::zeroed(size);
     format(
         &disk,
         &FormatOptions {
@@ -131,10 +101,7 @@ fn build(kind: FatKind, size: u64) -> Built {
     volume.unlink("/gone.txt").unwrap();
     volume.unlink("/docs/gone-too.txt").unwrap();
     volume.unmount().unwrap();
-    Built {
-        image: disk.bytes(),
-        kind,
-    }
+    Built { image: disk, kind }
 }
 
 fn expected() -> Vec<Expected> {
@@ -164,79 +131,112 @@ fn expected() -> Vec<Expected> {
 
 // ------------------------------------------------------------------- damage
 
-/// Sets a FAT entry in every copy of the FAT.
-fn set_entry(image: &mut [u8], kind: FatKind, cluster: u32, value: u32) {
-    let boot = fs_fat32::BootSector::parse(&image[..512]).unwrap();
+/// The bytes that set a FAT entry in every copy of the FAT, as patches over
+/// `image`.
+fn entry_patches(
+    image: &dyn BlockRead,
+    kind: FatKind,
+    cluster: u32,
+    value: u32,
+) -> Vec<(u64, Vec<u8>)> {
+    let mut sector = [0u8; 512];
+    image.read_at(0, &mut sector).unwrap();
+    let boot = fs_fat32::BootSector::parse(&sector).unwrap();
+    let mut patches = Vec::new();
     for copy in 0..u64::from(boot.fat_count) {
         let fat = (u64::from(boot.reserved_sectors) + copy * u64::from(boot.sectors_per_fat))
             * u64::from(boot.bytes_per_sector);
-        let at = fat as usize
+        let at = fat
             + match kind {
-                FatKind::Fat12 => cluster as usize * 3 / 2,
-                FatKind::Fat16 => cluster as usize * 2,
-                FatKind::Fat32 => cluster as usize * 4,
+                FatKind::Fat12 => u64::from(cluster) * 3 / 2,
+                FatKind::Fat16 => u64::from(cluster) * 2,
+                FatKind::Fat32 => u64::from(cluster) * 4,
             };
-        match kind {
+        let bytes = match kind {
             FatKind::Fat12 => {
-                let word = u16::from_le_bytes([image[at], image[at + 1]]);
+                let mut old = [0u8; 2];
+                image.read_at(at, &mut old).unwrap();
+                let word = u16::from_le_bytes(old);
                 let word = if cluster & 1 == 0 {
                     (word & 0xF000) | (value as u16 & 0x0FFF)
                 } else {
                     (word & 0x000F) | ((value as u16) << 4)
                 };
-                image[at..at + 2].copy_from_slice(&word.to_le_bytes());
+                word.to_le_bytes().to_vec()
             }
-            FatKind::Fat16 => image[at..at + 2].copy_from_slice(&(value as u16).to_le_bytes()),
-            FatKind::Fat32 => image[at..at + 4].copy_from_slice(&value.to_le_bytes()),
-        }
+            FatKind::Fat16 => (value as u16).to_le_bytes().to_vec(),
+            FatKind::Fat32 => value.to_le_bytes().to_vec(),
+        };
+        patches.push((at, bytes));
     }
+    patches
+}
+
+/// Sets a FAT entry in every copy of the FAT.
+fn set_entry(image: &Disk, kind: FatKind, cluster: u32, value: u32) {
+    for (at, bytes) in entry_patches(image, kind, cluster, value) {
+        image.patch(at, &bytes);
+    }
+}
+
+/// `healthy` with a FAT entry set in every copy of the FAT.
+fn with_entry(healthy: &Source, kind: FatKind, cluster: u32, value: u32) -> Source {
+    let patches = entry_patches(healthy.as_ref(), kind, cluster, value);
+    let overlay = patches
+        .into_iter()
+        .fold(Overlay::new(healthy.clone()), |overlay, (at, bytes)| {
+            overlay.patch(at, bytes)
+        });
+    Arc::new(overlay)
 }
 
 /// The chain of a file or directory as the healthy image lays it out, found
 /// with the crate's own file layer.
-fn chain_of(image: &[u8], path: &str) -> Vec<u32> {
-    let volume = Volume::open(Owned(image.to_vec())).unwrap();
+fn chain_of(image: &Disk, path: &str) -> Vec<u32> {
+    let volume = Volume::open(image.clone()).unwrap();
     let node = volume.lookup(path).unwrap();
     volume
         .chain_candidates(node.first_cluster(), usize::MAX)
         .unwrap()
 }
 
-fn damaged_cases(built: &Built) -> Vec<Damaged> {
-    let healthy = &built.image;
+/// The damaged sources: each one `healthy`, the built image, with its damage
+/// laid over it.
+fn damaged_cases(built: &Built, healthy: &Source) -> Vec<DamagedSource> {
     let kind = built.kind;
     let mut cases = Vec::new();
 
     if kind == FatKind::Fat32 {
-        let mut image = healthy.clone();
-        image[..512].fill(0);
-        cases.push(Damaged::new(
+        let image = Overlay::new(healthy.clone()).patch(0, vec![0u8; 512]);
+        cases.push(DamagedSource::new(
             "boot sector zeroed",
-            image,
+            Arc::new(image),
             Evidence::Damage(DamageKind::Signature),
         ));
     }
 
-    let deep = chain_of(healthy, "/docs/nested/deep.bin");
+    let deep = chain_of(&built.image, "/docs/nested/deep.bin");
     assert!(deep.len() >= 3, "the file needs several clusters: {deep:?}");
-    let mut cut = healthy.clone();
-    set_entry(&mut cut, kind, deep[1], 0x0FFF_FFFF);
-    cases.push(Damaged::new("chain cut short", cut, Evidence::BrokenWalk));
+    let cut = with_entry(healthy, kind, deep[1], 0x0FFF_FFFF);
+    cases.push(DamagedSource::new(
+        "chain cut short",
+        cut,
+        Evidence::BrokenWalk,
+    ));
 
-    let mut looped = healthy.clone();
-    set_entry(&mut looped, kind, deep[1], deep[0]);
-    cases.push(Damaged::new(
+    let looped = with_entry(healthy, kind, deep[1], deep[0]);
+    cases.push(DamagedSource::new(
         "chain loops back",
         looped,
         Evidence::BrokenWalk,
     ));
 
-    let big = chain_of(healthy, "/big");
+    let big = chain_of(&built.image, "/big");
     assert!(big.len() >= 2, "the directory spans clusters: {big:?}");
-    let volume = Volume::open(Owned(healthy.clone())).unwrap();
+    let volume = Volume::open(built.image.clone()).unwrap();
     let sector_in_big = volume.cluster_offset(big[1]).unwrap();
     cases.push(
-        Damaged::new(
+        DamagedSource::new(
             "directory sector unreadable",
             healthy.clone(),
             Evidence::Damage(DamageKind::Unreadable),
@@ -246,25 +246,26 @@ fn damaged_cases(built: &Built) -> Vec<Damaged> {
 
     let boot = volume.boot();
     if boot.fat_count > 1 {
-        let mut diverged = healthy.clone();
         let second_fat = (u64::from(boot.reserved_sectors) + u64::from(boot.sectors_per_fat))
             * u64::from(boot.bytes_per_sector);
-        let at = second_fat as usize + 64;
-        for byte in &mut diverged[at..at + 8] {
+        let at = second_fat + 64;
+        let mut flipped = [0u8; 8];
+        healthy.read_at(at, &mut flipped).unwrap();
+        for byte in &mut flipped {
             *byte ^= 0x5A;
         }
-        cases.push(Damaged::new(
+        let diverged = Overlay::new(healthy.clone()).patch(at, flipped.to_vec());
+        cases.push(DamagedSource::new(
             "FAT copies differ",
-            diverged,
+            Arc::new(diverged),
             Evidence::Damage(DamageKind::Mismatch),
         ));
     }
 
-    let mut truncated = healthy.clone();
-    truncated.truncate(healthy.len() / 2);
-    cases.push(Damaged::new(
+    let truncated = OwnedSlice::new(healthy.clone(), 0, healthy.size_bytes() / 2);
+    cases.push(DamagedSource::new(
         "image cut in half",
-        truncated,
+        Arc::new(truncated),
         Evidence::Damage(DamageKind::Missing),
     ));
     cases
@@ -276,7 +277,7 @@ struct Fat {
     built: Built,
 }
 
-impl Driver for Fat {
+impl SourceDriver for Fat {
     type Adapter = FatAdapter;
     type StrictError = Error;
 
@@ -284,15 +285,14 @@ impl Driver for Fat {
     /// read: a source that reads nowhere gets the healthy image's geometry.
     fn salvage(&self, source: &dyn BlockRead) -> FatAdapter {
         FatAdapter::from_source(source).unwrap_or_else(|_| {
-            FatAdapter::from_source(&Owned(self.built.image.clone()))
-                .expect("the healthy image has a boot sector")
+            FatAdapter::from_source(&self.built.image).expect("the healthy image has a boot sector")
         })
     }
 
     /// The strict API: open the volume, take its word for its own health,
     /// and read every directory and every file whole.
-    fn strict(&self, source: &dyn BlockRead) -> Result<(), Error> {
-        let volume = Volume::open(Borrowed(source))?;
+    fn strict(&self, source: Source) -> Result<(), Error> {
+        let volume = Volume::open(source)?;
         if volume.health()?.state != HealthState::Clean {
             return Err(Error::Invalid("the volume reports damage"));
         }
@@ -310,12 +310,12 @@ impl Driver for Fat {
         Ok(())
     }
 
-    fn healthy(&self) -> Vec<u8> {
-        self.built.image.clone()
+    fn healthy(&self) -> Source {
+        Arc::new(self.built.image.clone())
     }
 
-    fn damaged(&self) -> Vec<Damaged> {
-        damaged_cases(&self.built)
+    fn damaged(&self, healthy: &Source) -> Vec<DamagedSource> {
+        damaged_cases(&self.built, healthy)
     }
 }
 
@@ -325,7 +325,7 @@ impl Driver for Fat {
 fn healthy_volumes_pass_every_layer_check() {
     for (kind, size) in SIZES {
         let built = build(kind, size);
-        let volume = Volume::open(Owned(built.image.clone())).unwrap();
+        let volume = Volume::open(built.image.clone()).unwrap();
         let limits = Limits::default();
         let mut report = check_healthy(&volume, &expected(), &limits);
         report.merge(check_files_against_candidates(&volume, &limits));
@@ -336,7 +336,7 @@ fn healthy_volumes_pass_every_layer_check() {
 #[test]
 fn the_salvage_set_passes_on_healthy_and_damaged_images() {
     for (kind, size) in SIZES {
-        let report = run(&Fat {
+        let report = run_sources(&Fat {
             built: build(kind, size),
         });
         assert!(report.conforms(), "{kind:?}: {report}");
@@ -347,11 +347,12 @@ fn the_salvage_set_passes_on_healthy_and_damaged_images() {
 fn damaged_volumes_opened_for_salvage_pass_the_primitive_checks() {
     for (kind, size) in SIZES {
         let built = build(kind, size);
-        for case in damaged_cases(&built) {
+        let healthy: Source = Arc::new(built.image.clone());
+        for case in damaged_cases(&built, &healthy) {
             if !case.unreadable.is_empty() {
                 continue;
             }
-            let volume = Volume::open_for_salvage(Owned(case.image.clone()))
+            let volume = Volume::open_for_salvage(case.source.clone())
                 .unwrap_or_else(|e| panic!("{kind:?} {}: {e}", case.name));
             let report = check_damaged(&volume, &Limits::default());
             assert!(report.passed(), "{kind:?} {}:\n{report}", case.name);
@@ -374,7 +375,7 @@ fn damaged_volumes_opened_for_salvage_pass_the_primitive_checks() {
 fn format_names_and_geometry_follow_the_boot_sector() {
     for (kind, size) in SIZES {
         let built = build(kind, size);
-        let volume = Volume::open(Owned(built.image.clone())).unwrap();
+        let volume = Volume::open(built.image.clone()).unwrap();
         let name = match kind {
             FatKind::Fat12 => "fat12",
             FatKind::Fat16 => "fat16",
@@ -386,7 +387,7 @@ fn format_names_and_geometry_follow_the_boot_sector() {
         assert_eq!(geometry.allocation_unit, volume.boot().cluster_size());
         assert_eq!(geometry.label.as_deref(), Some("LAYERS"));
         assert_eq!(geometry.serial.as_deref(), Some("1234-ABCD"));
-        let probe = Volume::<Owned>::probe(&Owned(built.image.clone())).unwrap();
+        let probe = Volume::<Disk>::probe(&built.image).unwrap();
         assert_eq!(probe.format, name);
         assert_eq!(probe.declared_bytes, Some(size));
         let copies = volume.superblocks().unwrap();
@@ -398,7 +399,7 @@ fn format_names_and_geometry_follow_the_boot_sector() {
 #[test]
 fn names_are_matched_without_regard_to_case() {
     let built = build(FatKind::Fat16, 8 * MIB);
-    let volume = Volume::open(Owned(built.image)).unwrap();
+    let volume = Volume::open(built.image).unwrap();
     let exact = volume.lookup("/Long File Name Here.txt").unwrap();
     assert_eq!(volume.lookup("/long file name here.TXT").unwrap(), exact);
     assert_eq!(
@@ -420,7 +421,7 @@ fn names_are_matched_without_regard_to_case() {
 fn deleted_entries_are_candidates_with_their_run_of_clusters() {
     for (kind, size) in SIZES {
         let built = build(kind, size);
-        let volume = Volume::open(Owned(built.image.clone())).unwrap();
+        let volume = Volume::open(built.image.clone()).unwrap();
         let candidates = volume.salvage().unwrap().all_candidates().unwrap();
         let gone = candidates
             .iter()
@@ -450,10 +451,10 @@ fn deleted_entries_are_candidates_with_their_run_of_clusters() {
 #[test]
 fn a_missing_long_name_checksum_fails_the_candidate_and_keeps_the_short_name() {
     let built = build(FatKind::Fat16, 8 * MIB);
-    let mut image = built.image;
+    let image = built.image;
     // The long name entry of "Long File Name Here.txt" sits just before its
     // short entry in the fixed root; break the checksum byte it carries.
-    let volume = Volume::open(Owned(image.clone())).unwrap();
+    let volume = Volume::open(image.clone()).unwrap();
     let candidates = volume.salvage().unwrap().all_candidates().unwrap();
     let target = candidates
         .iter()
@@ -461,9 +462,9 @@ fn a_missing_long_name_checksum_fails_the_candidate_and_keeps_the_short_name() {
         .unwrap();
     assert_eq!(target.integrity, Integrity::Verified);
     assert_eq!(target.detail.long_name_ok, Some(true));
-    let short_at = target.location.offset as usize;
-    image[short_at - 32 + 13] ^= 0xFF;
-    let volume = Volume::open_for_salvage(Owned(image)).unwrap();
+    let checksum_at = target.location.offset - 32 + 13;
+    image.set_byte(checksum_at, image.byte(checksum_at) ^ 0xFF);
+    let volume = Volume::open_for_salvage(image).unwrap();
     let candidates = volume.salvage().unwrap().all_candidates().unwrap();
     let broken = candidates
         .iter()
@@ -480,17 +481,16 @@ fn a_missing_long_name_checksum_fails_the_candidate_and_keeps_the_short_name() {
 #[test]
 fn a_directory_that_lost_its_parent_is_found_by_its_dot_entries() {
     let built = build(FatKind::Fat16, 8 * MIB);
-    let mut image = built.image;
-    let volume = Volume::open(Owned(image.clone())).unwrap();
+    let image = built.image;
+    let volume = Volume::open(image.clone()).unwrap();
     let candidates = volume.salvage().unwrap().all_candidates().unwrap();
     let nested = candidates
         .iter()
         .find(|c| c.name.as_deref() == Some("nested"))
         .unwrap();
     // Erase the entry that names "docs/nested" so no tree reaches it.
-    let at = nested.location.offset as usize;
-    image[at..at + 32].fill(0);
-    let volume = Volume::open_for_salvage(Owned(image)).unwrap();
+    image.patch(nested.location.offset, &[0; 32]);
+    let volume = Volume::open_for_salvage(image).unwrap();
     let salvage = volume.salvage().unwrap();
     let after = salvage.all_candidates().unwrap();
     let deep = after
@@ -512,28 +512,28 @@ fn a_directory_that_lost_its_parent_is_found_by_its_dot_entries() {
 #[test]
 fn salvage_opens_through_the_backup_boot_sector_and_says_so() {
     let built = build(FatKind::Fat32, 40 * MIB);
-    let mut image = built.image;
-    image[..512].fill(0);
-    assert!(Volume::open(Owned(image.clone())).is_err());
-    let volume = Volume::open_for_salvage(Owned(image.clone())).unwrap();
+    let image = built.image;
+    image.patch(0, &[0; 512]);
+    assert!(Volume::open(image.clone()).is_err());
+    let volume = Volume::open_for_salvage(image.clone()).unwrap();
     assert_eq!(volume.boot_sector_offset(), 6 * 512);
     let copies = volume.superblocks().unwrap();
     assert_eq!(copies[0].integrity, Integrity::Failed);
     assert!(copies[0].superblock.is_none());
     assert_eq!(copies[1].integrity, Integrity::Verified);
     assert_eq!(volume.health().unwrap().state, HealthState::Damaged);
-    let probe = Volume::<Owned>::probe(&Owned(image)).unwrap();
+    let probe = Volume::<Disk>::probe(&image).unwrap();
     assert_eq!(probe.recognition, fs_core::layers::Recognition::Damaged);
 }
 
 #[test]
 fn a_fat12_or_fat16_volume_without_a_boot_sector_has_no_geometry() {
     let built = build(FatKind::Fat12, 2 * MIB);
-    let mut image = built.image;
-    image[..512].fill(0);
-    assert!(Volume::open_for_salvage(Owned(image.clone())).is_err());
+    let image = built.image;
+    image.patch(0, &[0; 512]);
+    assert!(Volume::open_for_salvage(image.clone()).is_err());
     assert!(matches!(
-        FatAdapter::from_source(&Owned(image)),
+        FatAdapter::from_source(&image),
         Err(fs_core::layers::SalvageError::NoGeometry)
     ));
 }
@@ -541,7 +541,7 @@ fn a_fat12_or_fat16_volume_without_a_boot_sector_has_no_geometry() {
 #[test]
 fn the_adapter_reports_what_it_cannot_do() {
     let built = build(FatKind::Fat12, 2 * MIB);
-    let volume = Volume::open(Owned(built.image)).unwrap();
+    let volume = Volume::open(built.image).unwrap();
     let adapter = volume.adapter().unwrap();
     let missing = adapter.capabilities().missing;
     assert!(missing.contains(&fs_core::layers::Feature::EncodedExtents));
@@ -561,8 +561,8 @@ fn entry(name: &[u8; 11], first: u16, size: u32) -> [u8; 32] {
 }
 
 /// The two highest free clusters of a healthy image.
-fn free_clusters(image: &[u8]) -> (u32, u32) {
-    let volume = Volume::open(Owned(image.to_vec())).unwrap();
+fn free_clusters(image: &Disk) -> (u32, u32) {
+    let volume = Volume::open(image.clone()).unwrap();
     let mut free = (2..volume.boot().cluster_count + 2).rev().filter(|c| {
         matches!(
             volume.fat_value(*c),
@@ -572,16 +572,16 @@ fn free_clusters(image: &[u8]) -> (u32, u32) {
     (free.next().unwrap(), free.next().unwrap())
 }
 
-fn put(image: &mut [u8], cluster: u32, bytes: &[u8]) {
-    let at = Volume::open(Owned(image.to_vec()))
+fn put(image: &Disk, cluster: u32, bytes: &[u8]) {
+    let at = Volume::open(image.clone())
         .unwrap()
         .cluster_offset(cluster)
-        .unwrap() as usize;
-    image[at..at + bytes.len()].copy_from_slice(bytes);
+        .unwrap();
+    image.patch(at, bytes);
 }
 
-fn candidates_of(image: Vec<u8>) -> Vec<fs_core::layers::Candidate<fs_fat32::layers::FatDetail>> {
-    Volume::open_for_salvage(Owned(image))
+fn candidates_of(image: Disk) -> Vec<fs_core::layers::Candidate<fs_fat32::layers::FatDetail>> {
+    Volume::open_for_salvage(image)
         .unwrap()
         .salvage()
         .unwrap()
@@ -598,11 +598,11 @@ fn entries_in_an_orphaned_cluster_with_no_dot_entries_are_found_with_lower_confi
         run.extend_from_slice(&entry(b"ORPHAN  TXT", data as u16, 5));
         run.extend_from_slice(&entry(b"SECOND  BIN", 0, 0));
         for allocated in [true, false] {
-            let mut image = built.image.clone();
-            put(&mut image, directory, &run);
-            put(&mut image, data, b"hello");
+            let image = built.image.snapshot();
+            put(&image, directory, &run);
+            put(&image, data, b"hello");
             if allocated {
-                set_entry(&mut image, kind, directory, 0x0FFF_FFFF);
+                set_entry(&image, kind, directory, 0x0FFF_FFFF);
             }
             let found = candidates_of(image);
             let orphan = found
@@ -664,9 +664,9 @@ fn file_data_that_resembles_an_entry_is_not_reported_as_a_directory() {
             ),
         ];
         for (name, bytes) in cases {
-            let mut image = built.image.clone();
-            put(&mut image, cluster, &bytes);
-            set_entry(&mut image, kind, cluster, 0x0FFF_FFFF);
+            let image = built.image.snapshot();
+            put(&image, cluster, &bytes);
+            set_entry(&image, kind, cluster, 0x0FFF_FFFF);
             let found = candidates_of(image);
             assert!(
                 found
@@ -683,12 +683,12 @@ fn file_data_that_resembles_an_entry_is_not_reported_as_a_directory() {
 fn a_scan_that_finds_orphaned_clusters_is_the_same_cut_at_any_range() {
     let built = build(FatKind::Fat16, 8 * MIB);
     let (directory, _) = free_clusters(&built.image);
-    let mut image = built.image.clone();
+    let image = built.image;
     let mut run = entry(b"ORPHAN  TXT", 0, 0).to_vec();
     run.extend_from_slice(&entry(b"SECOND  BIN", 0, 0));
-    put(&mut image, directory, &run);
-    set_entry(&mut image, FatKind::Fat16, directory, 0xFFFF);
-    let volume = Volume::open_for_salvage(Owned(image.clone())).unwrap();
+    put(&image, directory, &run);
+    set_entry(&image, FatKind::Fat16, directory, 0xFFFF);
+    let volume = Volume::open_for_salvage(image.clone()).unwrap();
     let salvage = volume.salvage().unwrap();
     let whole = salvage.all_candidates().unwrap();
     assert!(whole
@@ -697,8 +697,8 @@ fn a_scan_that_finds_orphaned_clusters_is_the_same_cut_at_any_range() {
     for piece in [512u64, 4096, 5000, 65_536] {
         let mut joined = Vec::new();
         let mut at = 0;
-        while at < image.len() as u64 {
-            let length = piece.min(image.len() as u64 - at);
+        while at < image.len() {
+            let length = piece.min(image.len() - at);
             salvage
                 .find_candidates(Extent::new(at, length), &mut joined)
                 .unwrap();
@@ -716,14 +716,10 @@ fn a_lone_entry_in_an_orphaned_cluster_is_found_as_the_weakest_candidate() {
     for (kind, size) in SIZES {
         let built = build(kind, size);
         let (directory, data) = free_clusters(&built.image);
-        let mut image = built.image.clone();
-        put(
-            &mut image,
-            directory,
-            &entry(b"ORPHAN  TXT", data as u16, 5),
-        );
-        put(&mut image, data, b"hello");
-        set_entry(&mut image, kind, directory, 0x0FFF_FFFF);
+        let image = built.image;
+        put(&image, directory, &entry(b"ORPHAN  TXT", data as u16, 5));
+        put(&image, data, b"hello");
+        set_entry(&image, kind, directory, 0x0FFF_FFFF);
         let found = candidates_of(image.clone());
         let orphan = found
             .iter()
@@ -735,7 +731,7 @@ fn a_lone_entry_in_an_orphaned_cluster_is_found_as_the_weakest_candidate() {
         assert_eq!(orphan.integrity, Integrity::Unchecked);
         // Two entries are stronger evidence: no lone flag.
         put(
-            &mut image,
+            &image,
             directory,
             &[
                 entry(b"ORPHAN  TXT", data as u16, 5),
@@ -763,7 +759,7 @@ use fs_fat32::layers::DeletedGuess;
 /// What the deleted entry `name` rebuilds as under `guess`, and how its walk
 /// ended.
 fn rebuilt(
-    image: &[u8],
+    image: &Disk,
     name: &str,
     guess: DeletedGuess,
 ) -> (
@@ -771,7 +767,7 @@ fn rebuilt(
     fs_core::layers::WalkEnd,
     fs_core::layers::ExtentWalk,
 ) {
-    let source = Owned(image.to_vec());
+    let source = image.clone();
     let adapter = FatAdapter::from_source(&source)
         .unwrap()
         .with_deleted_guess(guess);
@@ -798,8 +794,8 @@ fn rebuilt(
 
 /// A volume with `/D.BIN` of three clusters deleted, written around a live
 /// `/LIVE.BIN` that sits between its first cluster and the rest.
-fn written_around(kind: FatKind, size: u64) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    let disk = Disk::new(vec![0; size as usize]);
+fn written_around(kind: FatKind, size: u64) -> (Disk, Vec<u8>, Vec<u8>) {
+    let disk = Disk::zeroed(size);
     format(
         &disk,
         &FormatOptions {
@@ -809,7 +805,7 @@ fn written_around(kind: FatKind, size: u64) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     )
     .unwrap();
     let cluster = u64::from(
-        fs_fat32::BootSector::parse(&disk.bytes()[..512])
+        fs_fat32::BootSector::parse(&disk.read(0, 512))
             .unwrap()
             .cluster_size() as u32,
     ) as usize;
@@ -825,7 +821,7 @@ fn written_around(kind: FatKind, size: u64) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         .unwrap();
     volume.unlink("/D.BIN").unwrap();
     volume.unmount().unwrap();
-    (disk.bytes(), wanted, live)
+    (disk, wanted, live)
 }
 
 #[test]
@@ -866,7 +862,7 @@ fn a_contiguous_deleted_file_gives_the_same_walk_under_both_guesses() {
 #[test]
 fn a_deleted_file_whose_gap_was_reused_by_another_deleted_file_is_a_known_limit() {
     for (kind, size) in SIZES {
-        let disk = Disk::new(vec![0; size as usize]);
+        let disk = Disk::zeroed(size);
         format(
             &disk,
             &FormatOptions {
@@ -884,8 +880,8 @@ fn a_deleted_file_whose_gap_was_reused_by_another_deleted_file_is_a_known_limit(
         volume.unmount().unwrap();
         // Another file, since deleted too, used D's cluster: what it left
         // there is all that is there.
-        let mut image = disk.bytes();
-        let volume = Volume::open(Owned(image.clone())).unwrap();
+        let image = disk;
+        let volume = Volume::open(image.clone()).unwrap();
         let first_cluster = volume
             .salvage()
             .unwrap()
@@ -896,7 +892,7 @@ fn a_deleted_file_whose_gap_was_reused_by_another_deleted_file_is_a_known_limit(
             .unwrap()
             .detail
             .first_cluster;
-        put(&mut image, first_cluster, &second);
+        put(&image, first_cluster, &second);
         // Both clusters are free again, and D's entry cannot tell whose
         // bytes they hold: it reads F's. The guess documents this limit.
         let (bytes, _, _) = rebuilt(&image, "_.BIN", DeletedGuess::FreeClusters);
@@ -907,16 +903,16 @@ fn a_deleted_file_whose_gap_was_reused_by_another_deleted_file_is_a_known_limit(
 
 #[test]
 fn the_free_cluster_guess_is_partial_when_the_volume_ends() {
-    let (mut image, _, _) = written_around(FatKind::Fat16, 8 * MIB);
+    let (image, _, _) = written_around(FatKind::Fat16, 8 * MIB);
     // Claim a size that no free run to the end of the volume can cover.
-    let volume = Volume::open(Owned(image.clone())).unwrap();
+    let volume = Volume::open(image.clone()).unwrap();
     let candidates = volume.salvage().unwrap().all_candidates().unwrap();
     let gone = candidates
         .iter()
         .find(|c| c.state == CandidateState::Deleted && c.detail.size > 0)
         .unwrap();
-    let at = gone.location.offset as usize + 28;
-    image[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    image.patch(gone.location.offset + 28, &u32::MAX.to_le_bytes());
+
     let (_, end, walk) = rebuilt(&image, "_.BIN", DeletedGuess::FreeClusters);
     assert_eq!(end, fs_core::layers::WalkEnd::OutOfRange);
     assert!(walk.mapped() < walk.claimed);
