@@ -56,6 +56,12 @@ serde = { version = "=1.0.229", features = ["derive"] }
 # under tests/support/mod.rs's Disk), never in memory.
 rust-fs-core = { version = "=0.5.1", features = ["layers", "test-support"] }
 
+# TEMPORARY, until rust-fs-core 0.5.2 is on crates.io: test_support and the
+# salvage set's SourceDriver are in rust-fs-core#548, not in 0.5.1. When 0.5.2
+# is published this section goes and both rust-fs-core lines above say =0.5.2.
+[patch.crates-io]
+rust-fs-core = { git = "https://github.com/antimatter-studios/rust-fs-core", rev = "b81193d2ea2691f18f01ddec697466332493d03f" }
+
 [features]
 # The command-line tool and nothing else. The plumbing it shares -- dispatch,
 # --version, doctor, the output contract, man pages and completions -- is
