@@ -18,6 +18,7 @@
 # Nothing is committed but this recipe: images come from the tests, which
 # rebuild them on every run.
 set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/fsck-output.sh" || exit 1
 
 [ "$#" -gt 0 ] || { echo "usage: check-image.sh IMG..." >&2; exit 2; }
 work="$(mktemp -d /var/tmp/fatcheck.XXXXXX)"
@@ -39,9 +40,9 @@ for img in "$@"; do
     out="$img.check"
     : >"$out"
     rc=0
-    text="$(fsck.fat -n "$img" 2>&1)" || rc=$?
+    fsck.fat -n "$img" >"$work/fsck.log" 2>&1 || rc=$?
     printf 'fsck_exit\t%s\n' "$rc" >>"$out"
-    printf '%s\n' "$text" | sed 's/^/fsck_output\t/' >>"$out"
+    fsck_excerpt "$work/fsck.log" | sed 's/^/fsck_output\t/' >>"$out"
     # An image cannot be fsck'd and mounted at once if the check holds it, so
     # the mount comes second. `loop` needs the image on the guest's own disk
     # for O_DIRECT-free access, so it is copied there.
