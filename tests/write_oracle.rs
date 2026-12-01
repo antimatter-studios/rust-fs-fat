@@ -2,8 +2,7 @@
 //!
 //! Every image is made by `fs_fat32::mkfs` and changed by `WriteVolume`, then
 //! closed cleanly and handed to three independent implementations
-//! (`validation/inspect-image.sh`, in the Linux test VM or natively on a Linux
-//! runner):
+//! (`validation/inspect-image.sh`, in the Linux test VM):
 //!
 //! - `fsck.fat -n` from dosfstools must report it clean, after each operation;
 //! - the Linux kernel's vfat driver must mount it read-only and show the same
