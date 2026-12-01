@@ -37,6 +37,8 @@
 # and `mtools<TAB>listed|refused` (mdir).
 set -euo pipefail
 
+source "$(dirname "${BASH_SOURCE[0]}")/fsck-output.sh"
+
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out="${1:?usage: generate.sh OUTDIR}"
 rm -rf "${out:?}"
@@ -143,9 +145,9 @@ oracle() {
 }
 
 fsck_record() { # IMG NAME
-    local rc=0 text
-    text="$(fsck.fat -n "$1" 2>&1)" || rc=$?
-    printf 'exit=%s\n%s\n' "$rc" "$text" >"$out/$2.fsck"
+    local rc=0
+    fsck.fat -n "$1" >"$work/fsck.log" 2>&1 || rc=$?
+    { printf 'exit=%s\n' "$rc"; fsck_excerpt "$work/fsck.log"; } >"$out/$2.fsck"
 }
 
 publish() { cp --sparse=always "$1" "$out/$2.img"; }
