@@ -136,9 +136,10 @@ pub fn check_images(work: &str, images: &[PathBuf]) -> (Vec<Check>, String) {
     let checks = images
         .iter()
         .map(|image| {
-            let record = std::fs::read_to_string(format!("{}.check", image.display()))
+            let record = std::fs::read(format!("{}.check", image.display()))
                 .unwrap_or_else(|e| panic!("no check record for {}: {e}", image.display()));
-            parse_check(&record)
+            // The retained head or tail can end inside a UTF-8 character.
+            parse_check(&String::from_utf8_lossy(&record))
         })
         .collect();
     (checks, tools)
