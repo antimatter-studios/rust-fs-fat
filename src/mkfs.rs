@@ -675,6 +675,9 @@ pub fn format_path(path: &Path, options: &FormatOptions) -> Result<Layout> {
         Device::create(path, options.offset, end)
     };
     let mut device = claimed.map_err(|error| in_use::device_error(error, path))?;
+    if let Some(line) = in_use::unchecked_notice(device.notes(), path) {
+        eprintln!("{line}");
+    }
     if let Some(wanted) = wanted {
         device.grow(wanted).map_err(failed)?;
     }

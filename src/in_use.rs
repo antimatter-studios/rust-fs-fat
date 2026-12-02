@@ -994,7 +994,6 @@ impl Device {
     }
 
     /// What could not be found out about an image that was taken all the same.
-    #[allow(dead_code)]
     pub(crate) fn notes(&self) -> &[String] {
         &self.claim.notes
     }
@@ -1112,6 +1111,15 @@ fn with_note(error: Error, note: &str) -> Error {
         Error::InUse(why) => Error::InUse(format!("{why}; {note}")),
         Error::UseUnknown(why) => Error::UseUnknown(format!("{why}; {note}")),
     }
+}
+
+/// The line to print for a target that could not be checked: only a disk or a volume
+/// that this system cannot say anything about, not an image that could not be locked.
+pub(crate) fn unchecked_notice(notes: &[String], path: &Path) -> Option<String> {
+    notes
+        .iter()
+        .any(|note| note == UNCHECKED_DISK)
+        .then(|| format!("mkfs.fat: {}: note: {UNCHECKED_DISK}", path.display()))
 }
 
 /// A refusal as the rest of this crate reports a device: an I/O error that says

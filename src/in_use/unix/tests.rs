@@ -878,3 +878,19 @@ fn a_dangling_link_is_refused_with_its_own_message() {
         .is_symlink());
     assert!(!target.exists());
 }
+
+/// What is said of a target that could not be checked: for a disk, not for an image
+/// that took no lock.
+#[test]
+fn only_a_disk_that_could_not_be_checked_is_said_so_of() {
+    let path = Path::new("/dev/da0");
+    assert_eq!(
+        super::super::unchecked_notice(&[UNCHECKED_DISK.to_string()], path).as_deref(),
+        Some(
+            "mkfs.fat: /dev/da0: note: this system cannot say whether a disk is in use, so it was not checked"
+        )
+    );
+    let locks = ["it could not be locked".to_string()];
+    assert_eq!(super::super::unchecked_notice(&locks, path), None);
+    assert_eq!(super::super::unchecked_notice(&[], path), None);
+}
