@@ -938,20 +938,59 @@ impl Device {
     }
 
     /// Make a file that is not there, claim it, and only then give it its size.
+    ///
+    /// One that fails is removed only if the path still names the file made here: on
+    /// Unix, by device and inode, from the handle `create_new` returned, kept until the
+    /// claim has been made. Where that cannot be told the empty file is left, and the
+    /// error says so.
     pub(crate) fn create(path: &Path, start: u64, end: u64) -> Result<Device> {
-        std::fs::OpenOptions::new()
+        Device::create_between(path, start, end, || {})
+    }
+
+    /// [`Device::create`], with `between` run after the file is made and before it
+    /// is claimed: where a test changes the path.
+    fn create_between(path: &Path, start: u64, end: u64, between: impl FnOnce()) -> Result<Device> {
+        let made = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(path)?;
-        let made = Device::open(path, start, end).and_then(|mut device| {
+            .open(path)
+            .map_err(Error::Io)?;
+        // On Windows a handle open for writing would refuse the claim's own open.
+        #[cfg(not(unix))]
+        drop(made);
+        between();
+        let claimed = Device::open(path, start, end).and_then(|mut device| {
             device.grow(end)?;
             Ok(device)
         });
-        if made.is_err() {
-            // Empty, and made here.
-            let _ = std::fs::remove_file(path);
+        match claimed {
+            Ok(device) => Ok(device),
+            Err(error) => {
+                #[cfg(unix)]
+                let left = if !same_file_at(&made, path) {
+                    Some(format!(
+                        "{} is no longer the file made for it, so nothing was removed",
+                        path.display()
+                    ))
+                } else {
+                    std::fs::remove_file(path).err().map(|e| {
+                        format!(
+                            "the empty file {} made for it could not be removed: {e}",
+                            path.display()
+                        )
+                    })
+                };
+                #[cfg(not(unix))]
+                let left = Some(format!(
+                    "the empty file {} made for it was left: here it cannot be told whether it is still that file",
+                    path.display()
+                ));
+                Err(match left {
+                    None => error,
+                    Some(note) => with_note(error, &note),
+                })
+            }
         }
-        made
     }
 
     /// What could not be found out about an image that was taken all the same.
@@ -1029,6 +1068,25 @@ impl fs_core::BlockDevice for Device {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(file.sync_data()?)
+    }
+}
+
+/// Whether `path` still names the file `made` is a handle of.
+#[cfg(unix)]
+fn same_file_at(made: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (made.metadata(), std::fs::symlink_metadata(path)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+/// `error`, with what became of the file made for it.
+fn with_note(error: Error, note: &str) -> Error {
+    match error {
+        Error::Io(e) => Error::Io(std::io::Error::new(e.kind(), format!("{e}; {note}"))),
+        Error::InUse(why) => Error::InUse(format!("{why}; {note}")),
+        Error::UseUnknown(why) => Error::UseUnknown(format!("{why}; {note}")),
     }
 }
 

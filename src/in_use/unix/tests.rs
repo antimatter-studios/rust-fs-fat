@@ -801,3 +801,52 @@ fn logical_volumes_on_two_loop_devices_over_one_file_are_not_neighbours() {
     w.refused(&one, 0, "it is mounted at /copy");
     w.allowed(&beside, 0);
 }
+
+/// A file that is held locked by somebody, made at `path` in place of a new one.
+fn swapped_in(path: &Path, made: &Path) -> fs::File {
+    fs::rename(path, made).unwrap();
+    fs::write(path, b"someone else's").unwrap();
+    let other = fs::File::open(path).unwrap();
+    other.lock().unwrap();
+    other
+}
+
+/// The path names another file by the time the claim is made, and the claim is
+/// refused: that file is not the one made here and is not removed.
+#[test]
+fn a_new_file_that_is_swapped_for_another_is_not_removed_when_it_is_refused() {
+    use super::super::Device;
+    let w = World::new("create-swap");
+    let img = w.dir.join("swap.img");
+    let made = w.dir.join("made.img");
+    let held = RefCell::new(None);
+    let result = Device::create_between(&img, 0, 8192, || {
+        *held.borrow_mut() = Some(swapped_in(&img, &made));
+    });
+    assert_eq!(
+        fs::read(&img).ok().as_deref(),
+        Some(&b"someone else's"[..]),
+        "the other file was removed"
+    );
+    assert_eq!(fs::metadata(&made).unwrap().len(), 0);
+    let Err(Error::InUse(why)) = result else {
+        panic!("{:?}", result.map(|_| ()));
+    };
+    assert!(why.contains("no longer the file made for it"), "{why}");
+}
+
+/// A new file the claim refuses is the one made here, and is removed.
+#[test]
+fn a_new_file_that_is_refused_is_removed() {
+    use super::super::Device;
+    let w = World::new("create-refused");
+    let img = w.dir.join("refused.img");
+    let held = RefCell::new(None);
+    let result = Device::create_between(&img, 0, 8192, || {
+        let file = fs::File::open(&img).unwrap();
+        file.lock().unwrap();
+        *held.borrow_mut() = Some(file);
+    });
+    assert!(matches!(result, Err(Error::InUse(_))));
+    assert!(!img.exists());
+}
