@@ -651,7 +651,9 @@ pub fn format(device: &dyn BlockDevice, options: &FormatOptions) -> Result<Layou
 /// before anything is written, as an I/O error of kind `ResourceBusy` in
 /// [`Error::Device`]. An image that cannot be locked is formatted all the same.
 /// What is not seen: another computer using the same disk, and a program that
-/// takes no file lock on an image. On Windows a disk or a volume is refused.
+/// takes no file lock on an image. ON WINDOWS, AND ON A UNIX THAT IS NOT LINUX OR
+/// MACOS, A DISK OR A VOLUME IS NOT CHECKED: the caller must know that nothing
+/// uses it.
 pub fn format_path(path: &Path, options: &FormatOptions) -> Result<Layout> {
     let failed = |error: std::io::Error| Error::Device(fs_core::Error::Io(error));
     let exists = path.exists();
@@ -665,17 +667,14 @@ pub fn format_path(path: &Path, options: &FormatOptions) -> Result<Layout> {
         None if exists => None,
         None => return Err(Error::Invalid("a new image file needs a size")),
     };
-    if !exists {
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(failed)?;
-        file.set_len(wanted.unwrap_or(0)).map_err(failed)?;
-    }
     let end = wanted.unwrap_or(u64::MAX);
-    let mut device = Device::open(path, options.offset, end)
-        .map_err(|error| in_use::device_error(error, path))?;
+    // A new file has its size once it is claimed, and an old one is grown then.
+    let claimed = if exists {
+        Device::open(path, options.offset, end)
+    } else {
+        Device::create(path, options.offset, end)
+    };
+    let mut device = claimed.map_err(|error| in_use::device_error(error, path))?;
     if let Some(wanted) = wanted {
         device.grow(wanted).map_err(failed)?;
     }

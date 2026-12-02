@@ -722,20 +722,38 @@ fn a_device_that_can_be_neither_claimed_nor_locked_is_refused() {
     w.unknown(&raw, "cannot be claimed");
 }
 
+/// As before there was a check, with a note that there is none.
 #[test]
-fn off_linux_and_macos_a_disk_is_refused() {
+fn off_linux_and_macos_a_disk_is_taken_with_a_note() {
     let w = World::new("other-unix");
     let a = w.node("wd0a", device(0, 1));
     let host = Host {
         system: System::OtherUnix,
         ..w.host()
     };
-    match claim(&host, &a, ASK) {
-        Err(Error::UseUnknown(why)) => assert!(why.contains("cannot be claimed"), "{why}"),
-        other => panic!("{other:?}"),
-    }
+    assert_eq!(claim(&host, &a, ASK).unwrap().notes, [UNCHECKED_DISK]);
     let img = w.image("v.img");
-    claim(&host, &img, ASK).unwrap();
+    assert!(claim(&host, &img, ASK).unwrap().notes.is_empty());
+}
+
+/// A new file has its size only once it is claimed, and one that cannot be
+/// claimed is not left behind.
+#[test]
+fn a_new_file_is_claimed_before_it_has_a_size() {
+    use super::super::Device;
+    let w = World::new("create");
+    let img = w.dir.join("new.img");
+    let device = Device::create(&img, 0, 8192).unwrap();
+    assert_eq!(fs::metadata(&img).unwrap().len(), 8192);
+    assert!(matches!(Device::open(&img, 0, 8192), Err(Error::InUse(_))));
+    drop(device);
+    // One that is there is not touched.
+    assert!(matches!(Device::create(&img, 0, 16384), Err(Error::Io(_))));
+    assert_eq!(fs::metadata(&img).unwrap().len(), 8192);
+    // No filesystem holds a file of this size.
+    let huge = w.dir.join("huge.img");
+    assert!(Device::create(&huge, 0, u64::MAX).is_err());
+    assert!(!huge.exists());
 }
 
 /// The same image on two loop devices, and an encrypted device on each: two

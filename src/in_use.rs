@@ -20,10 +20,11 @@
 //!   synthesized disks and an image attached by `hdiutil` without a lock are
 //!   not seen.
 //! - **Windows.** An image takes the lock rust-fs-core's transfers take, and is
-//!   opened to write denying others write access, which fails while another
-//!   program has it open for writing. A disk or a volume (`\\.\...`) is refused:
-//!   whether it is in use cannot be told.
-//! - **Elsewhere.** The file lock alone, and a disk is refused.
+//!   opened denying others write access, which fails while another program has it
+//!   open for writing. A disk or a volume (`\\.\...`) is NOT CHECKED, and a note
+//!   says so: locking the volume would tell, and has not been tried on Windows.
+//! - **Elsewhere.** An image has its file lock. A disk is not checked, and a note
+//!   says so.
 //!
 //! A mapped device (LVM, RAID, dm-crypt) is made of others and sysfs does not
 //! say of which bytes. Two LVM volumes on one device are taken to be apart; any
@@ -79,6 +80,11 @@ impl Error {
     }
 }
 
+/// Where a disk is formatted without being asked about.
+#[cfg_attr(not(any(unix, windows)), allow(dead_code))]
+const UNCHECKED_DISK: &str =
+    "this system cannot say whether a disk is in use, so it was not checked";
+
 /// How a target is asked for.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -100,9 +106,9 @@ pub(crate) struct Claim {
     _exclusive: Option<std::fs::File>,
     #[cfg(unix)]
     id: unix::Identity,
-    /// Kept open for its lock.
+    /// Kept open for its lock; `None` for a disk or a volume.
     #[cfg(windows)]
-    _held: std::fs::File,
+    _held: Option<std::fs::File>,
     /// What could not be found out about an image that was taken all the same.
     pub(crate) notes: Vec<String>,
 }
@@ -129,13 +135,12 @@ pub(crate) fn claim(path: &Path, ask: Ask) -> Result<Claim> {
 #[cfg(windows)]
 fn claim_windows(path: &Path, ask: Ask) -> Result<Claim> {
     use std::fs::TryLockError;
+    let mut notes = Vec::new();
     if names_windows_device(&path.to_string_lossy()) {
-        return Err(Error::UseUnknown(
-            "a disk or a volume cannot be claimed on Windows".into(),
-        ));
+        notes.push(UNCHECKED_DISK.into());
+        return Ok(Claim { _held: None, notes });
     }
     let file = std::fs::File::open(path)?;
-    let mut notes = Vec::new();
     match lock_last_byte(&file) {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
@@ -148,7 +153,10 @@ fn claim_windows(path: &Path, ask: Ask) -> Result<Claim> {
             return Err(Error::UseUnknown(format!("could not lock it: {e}")))
         }
     }
-    Ok(Claim { _held: file, notes })
+    Ok(Claim {
+        _held: Some(file),
+        notes,
+    })
 }
 
 /// An exclusive lock on `file`, failing at once if another holder has it.
@@ -233,7 +241,10 @@ impl Claim {
             use std::os::windows::fs::OpenOptionsExt;
             const FILE_SHARE_READ: u32 = 1;
             const ERROR_SHARING_VIOLATION: i32 = 32;
-            options.share_mode(FILE_SHARE_READ);
+            // A mounted volume is always open elsewhere.
+            if self._held.is_some() {
+                options.share_mode(FILE_SHARE_READ);
+            }
             options.open(path).map_err(|e| match e.raw_os_error() {
                 Some(ERROR_SHARING_VIOLATION) => Error::InUse("another program has it open".into()),
                 _ => Error::Io(e),
@@ -260,7 +271,7 @@ mod unix {
     use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
     use std::path::{Path, PathBuf};
 
-    use super::{Ask, Claim, Error, Result};
+    use super::{Ask, Claim, Error, Result, UNCHECKED_DISK};
 
     const EBUSY: i32 = 16;
     const SECTOR: u64 = 512;
@@ -467,9 +478,11 @@ mod unix {
             System::MacOs => true,
             System::OtherUnix => false,
         };
-        if disk && !by_lock && !(linux && id.block) {
+        if disk && host.system == System::OtherUnix {
+            notes.push(UNCHECKED_DISK.into());
+        } else if disk && !by_lock && !(linux && id.block) {
             return Err(Error::UseUnknown(
-                "a disk cannot be claimed on this system, or not under this name".into(),
+                "a disk cannot be claimed under this name".into(),
             ));
         }
         // udev locks a Linux disk while it looks at it; that disk is claimed.
@@ -922,6 +935,23 @@ impl Device {
             self.size = len;
         }
         Ok(())
+    }
+
+    /// Make a file that is not there, claim it, and only then give it its size.
+    pub(crate) fn create(path: &Path, start: u64, end: u64) -> Result<Device> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?;
+        let made = Device::open(path, start, end).and_then(|mut device| {
+            device.grow(end)?;
+            Ok(device)
+        });
+        if made.is_err() {
+            // Empty, and made here.
+            let _ = std::fs::remove_file(path);
+        }
+        made
     }
 
     /// What could not be found out about an image that was taken all the same.
