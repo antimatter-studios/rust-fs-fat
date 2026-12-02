@@ -850,3 +850,31 @@ fn a_new_file_that_is_refused_is_removed() {
     assert!(matches!(result, Err(Error::InUse(_))));
     assert!(!img.exists());
 }
+
+/// A name that is a link leading nowhere is not made through: the link and what it
+/// names are as they were, and the error says what it is.
+#[test]
+fn a_dangling_link_is_refused_with_its_own_message() {
+    use super::super::Device;
+    let w = World::new("create-dangling");
+    let link = w.dir.join("link.img");
+    let target = w.dir.join("target.img");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let Err(Error::Io(error)) = Device::create(&link, 0, 8192) else {
+        panic!("a link that leads nowhere was made through");
+    };
+    let said = error.to_string();
+    assert!(
+        said.contains("is a symbolic link to a file that is not there"),
+        "{said}"
+    );
+    assert!(
+        said.contains("remove the link, or name the file itself"),
+        "{said}"
+    );
+    assert!(fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(!target.exists());
+}

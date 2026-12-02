@@ -954,7 +954,7 @@ impl Device {
             .write(true)
             .create_new(true)
             .open(path)
-            .map_err(Error::Io)?;
+            .map_err(|error| made_error(error, path))?;
         // On Windows a handle open for writing would refuse the claim's own open.
         #[cfg(not(unix))]
         drop(made);
@@ -1079,6 +1079,30 @@ fn same_file_at(made: &std::fs::File, path: &Path) -> bool {
         (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
         _ => false,
     }
+}
+
+/// What a failed `create_new` says: a name that is there is no file to make, and a
+/// symbolic link that leads nowhere is said to be one.
+fn made_error(error: std::io::Error, path: &Path) -> Error {
+    if error.kind() != std::io::ErrorKind::AlreadyExists {
+        return Error::Io(error);
+    }
+    let link = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
+    Error::Io(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        if link {
+            format!(
+                "{} is a symbolic link to a file that is not there, and a new image is not made through a link: \
+                 remove the link, or name the file itself",
+                path.display()
+            )
+        } else {
+            format!(
+                "{} already exists, so a new image is not made there",
+                path.display()
+            )
+        },
+    ))
 }
 
 /// `error`, with what became of the file made for it.
