@@ -10,9 +10,11 @@ use super::target::{failure, Vol};
 use fs_core::cli::listing::{self, ListBounds};
 use fs_core::cli::CliError;
 use fs_fat32::directory::{parse_directory, DirectoryEntry};
+use fs_fat32::primitives::FatValue;
 use fs_fat32::volume::VolumeAPI;
 use fs_fat32::{Error, FatKind};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
+use std::sync::Mutex;
 
 pub const ATTR_DIRECTORY: u8 = 0x10;
 
@@ -35,6 +37,8 @@ pub struct Span {
 pub struct DirectoryBytes {
     pub bytes: Vec<u8>,
     pub spans: Vec<Span>,
+    /// The last cluster that could be read, when the chain breaks there.
+    pub broken_after: Option<u32>,
 }
 
 impl DirectoryBytes {
@@ -48,8 +52,24 @@ impl DirectoryBytes {
     }
 }
 
+/// Read a directory as far as its chain goes. A chain that does not end
+/// properly is said on stderr, once for each directory.
 pub fn read_directory(volume: &Vol, dir: Dir) -> Result<DirectoryBytes, CliError> {
-    read(volume, dir).map_err(failure)
+    static SAID: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
+    let directory = read(volume, dir).map_err(failure)?;
+    if let Some(last) = directory.broken_after {
+        if SAID.lock().unwrap_or_else(|e| e.into_inner()).insert(last) {
+            let name = match dir {
+                Dir::Root => "the root directory".to_string(),
+                Dir::Cluster(first) => format!("the directory at cluster {first}"),
+            };
+            eprintln!(
+                "warning: {name} is damaged: its cluster chain breaks at cluster {last}, \
+                 and nothing after that is listed"
+            );
+        }
+    }
+    Ok(directory)
 }
 
 fn read(volume: &Vol, dir: Dir) -> Result<DirectoryBytes, Error> {
@@ -70,6 +90,7 @@ fn read(volume: &Vol, dir: Dir) -> Result<DirectoryBytes, Error> {
                     volume_offset: start,
                     length,
                 }],
+                broken_after: None,
             });
         }
         Dir::Root => boot.root_cluster,
@@ -78,6 +99,12 @@ fn read(volume: &Vol, dir: Dir) -> Result<DirectoryBytes, Error> {
     let clusters = volume.chain_candidates(first, boot.cluster_count as usize)?;
     if clusters.is_empty() {
         return Err(Error::Invalid("directory starts outside the data region"));
+    }
+    let mut broken_after = None;
+    if let Some(&last) = clusters.last() {
+        if volume.fat_value(last)? != FatValue::EndOfChain {
+            broken_after = Some(last);
+        }
     }
     let size = boot.cluster_size();
     let mut bytes = Vec::with_capacity(clusters.len() * size as usize);
@@ -92,7 +119,11 @@ fn read(volume: &Vol, dir: Dir) -> Result<DirectoryBytes, Error> {
         });
         bytes.extend(data);
     }
-    Ok(DirectoryBytes { bytes, spans })
+    Ok(DirectoryBytes {
+        bytes,
+        spans,
+        broken_after,
+    })
 }
 
 fn is_dot(name: &str) -> bool {

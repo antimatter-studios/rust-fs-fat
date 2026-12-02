@@ -117,7 +117,7 @@ impl<Device: BlockRead> VolumeAPI for Volume<Device> {
 
     fn support(&self) -> Result<VolumeSupport> {
         Ok(VolumeSupport {
-            files: self.read_directory(self.root_first()).is_ok(),
+            files: self.read_directory_prefix(self.root_first()).is_ok(),
             salvage: adapter::capabilities(),
             unsupported: Vec::new(),
         })
@@ -126,13 +126,44 @@ impl<Device: BlockRead> VolumeAPI for Volume<Device> {
     fn health(&self) -> Result<VolumeHealth> {
         let adapter = FatAdapter::new(self.boot().clone(), self.boot_sector_offset());
         let mut findings = adapter.health_findings(self.device(), self.len());
-        if let Err(error) = self.read_directory(self.root_first()) {
+        let detail = match self.read_directory_prefix(self.root_first()) {
+            Ok((_, None)) => None,
+            Ok((bytes, Some(error))) => Some(format!(
+                "only the first {} clusters of the root directory can be read: {error}",
+                bytes.len() as u64 / self.boot().cluster_size()
+            )),
+            Err(error) => Some(format!("the root directory cannot be read: {error}")),
+        };
+        if let Some(detail) = detail {
             findings.push(Damage {
                 kind: DamageKind::Broken,
                 severity: Severity::Error,
                 location: adapter.root_extent(),
                 structure: "root directory".into(),
-                detail: format!("the root directory cannot be read: {error}"),
+                detail,
+            });
+        }
+        // A folder or file cut short this way otherwise looks whole.
+        let broken = match self.scan_fat().map(|scan| scan.leads_to_free) {
+            Ok(None) => None,
+            Ok(Some(cluster)) => Some(format!(
+                "a cluster chain leads to cluster {cluster}, which is free: the file or folder \
+                 it belongs to may be cut short, and the volume is not written to"
+            )),
+            Err(error) => Some(format!("the FAT cannot be read whole: {error}")),
+        };
+        if let Some(detail) = broken {
+            let boot = self.boot();
+            let sector = u64::from(boot.bytes_per_sector);
+            findings.push(Damage {
+                kind: DamageKind::Broken,
+                severity: Severity::Error,
+                location: Extent::new(
+                    self.active_fat_offset(),
+                    u64::from(boot.sectors_per_fat) * sector,
+                ),
+                structure: "FAT".into(),
+                detail,
             });
         }
         Ok(VolumeHealth::from_findings(findings))
@@ -246,7 +277,14 @@ impl<Device: BlockRead> FileAPI for Volume<Device> {
                 ApiError::NotADirectory(format!("cluster {}", directory.first_cluster)).into(),
             );
         }
-        let bytes = self.read_directory(directory.first_cluster)?;
+        // A damaged root still lists what is sound, so one stopped save does
+        // not lose the volume; `health` says what is damaged. Any other
+        // directory is refused when `read_directory` refuses it.
+        let bytes = if directory.root {
+            self.read_directory_prefix(directory.first_cluster)?.0
+        } else {
+            self.read_directory(directory.first_cluster)?
+        };
         let mut entries = Vec::new();
         for scanned in scan_records(&bytes, self.boot().kind, false)? {
             let record = scanned.record;
@@ -495,7 +533,25 @@ impl<'a, Device: BlockRead> ChainWalker<'a, Device> {
     }
 }
 
+/// Why a directory's chain stops when its next cluster is marked free.
+const LEADS_TO_FREE: &str = "directory chain leads to a free cluster";
+
 impl<Device: BlockRead> Volume<Device> {
+    /// What is damaged about a directory that `read_dir` lists only in part,
+    /// or `None` when its whole chain can be read.
+    pub fn directory_damage(&self, directory: &FatNode) -> Result<Option<String>> {
+        if directory.kind != NodeKind::Directory {
+            return Err(
+                ApiError::NotADirectory(format!("cluster {}", directory.first_cluster)).into(),
+            );
+        }
+        let (bytes, error) = self.read_directory_prefix(directory.first_cluster)?;
+        Ok(error.map(|error| {
+            let read = bytes.len() as u64 / self.boot().cluster_size();
+            format!("only the first {read} clusters can be read: {error}")
+        }))
+    }
+
     /// Where the root directory starts: its first cluster on FAT32, and 0
     /// for the fixed root area of FAT12 and FAT16.
     fn root_first(&self) -> u32 {
@@ -507,8 +563,10 @@ impl<Device: BlockRead> Volume<Device> {
     }
 
     /// A directory's bytes: the fixed root area when `first` is 0, otherwise
-    /// its cluster chain, read up to the cluster that holds the end marker.
-    pub(crate) fn read_directory(&self, first: u32) -> Result<Vec<u8>> {
+    /// its cluster chain, read up to the cluster that holds the end marker. A
+    /// chain that breaks after its first cluster, as a stopped save can leave
+    /// one, gives what is sound and the reason the rest is missing.
+    pub(crate) fn read_directory_prefix(&self, first: u32) -> Result<(Vec<u8>, Option<Error>)> {
         let boot = self.boot();
         if first == 0 && boot.kind != FatKind::Fat32 {
             let start = u64::from(boot.reserved_sectors)
@@ -521,48 +579,69 @@ impl<Device: BlockRead> Volume<Device> {
                 .map_err(|_| Error::Bounds)?
             ];
             self.read_bytes(start * u64::from(boot.bytes_per_sector), &mut bytes)?;
-            return Ok(bytes);
+            return Ok((bytes, None));
         }
         let mut output = Vec::new();
         let mut cluster = first;
         let mut seen = std::collections::HashSet::new();
-        for _ in 0..boot.cluster_count {
-            if cluster < 2 || cluster >= boot.cluster_count + 2 {
-                return Err(Error::Invalid("directory chain leaves the volume"));
-            }
+        if first < 2 || first >= boot.cluster_count + 2 {
+            return Err(Error::Invalid("directory chain leaves the volume"));
+        }
+        loop {
             if !seen.insert(cluster) {
-                return Err(Error::Invalid("directory chain loops"));
+                return Ok((output, Some(Error::Invalid("directory chain loops"))));
             }
             let mut data = vec![0; boot.cluster_size() as usize];
             self.read_cluster(cluster, &mut data)?;
             let ended = data.chunks_exact(32).any(|entry| entry[0] == 0);
             output.extend(data);
             if ended {
-                return Ok(output);
+                return Ok((output, None));
             }
             match self.fat_value(cluster)? {
+                FatValue::Next(next) if self.fat_value(next)? == FatValue::Free => {
+                    return Ok((output, Some(Error::Invalid(LEADS_TO_FREE))));
+                }
                 FatValue::Next(next) => cluster = next,
-                FatValue::EndOfChain => return Ok(output),
-                _ => return Err(Error::Invalid("directory chain is damaged")),
+                FatValue::EndOfChain => return Ok((output, None)),
+                FatValue::OutOfRange(_) => {
+                    let error = Error::Invalid("directory chain leaves the volume");
+                    return Ok((output, Some(error)));
+                }
+                _ => {
+                    let error = Error::Invalid("directory chain is damaged");
+                    return Ok((output, Some(error)));
+                }
             }
         }
-        Err(Error::Invalid("directory chain loops"))
+    }
+
+    /// A directory's bytes. A damaged chain is an error, except one that
+    /// leads to a free cluster: a stopped save leaves that, and everything the
+    /// directory held before the save comes before it.
+    pub(crate) fn read_directory(&self, first: u32) -> Result<Vec<u8>> {
+        match self.read_directory_prefix(first)? {
+            (bytes, None | Some(Error::Invalid(LEADS_TO_FREE))) => Ok(bytes),
+            (_, Some(error)) => Err(error),
+        }
     }
 
     /// The volume label: the label entry of the root directory, which is
     /// what Windows shows, else the boot sector's label field.
     fn label(&self) -> Option<String> {
         let boot = self.boot();
-        let from_root = self
-            .read_directory(self.root_first())
-            .ok()
-            .and_then(|bytes| {
-                bytes
-                    .chunks_exact(32)
-                    .take_while(|entry| entry[0] != 0)
-                    .find(|entry| entry[0] != 0xE5 && entry[11] & 0x58 == 0x08 && entry[11] != 0x0F)
-                    .map(|entry| oem_text(&entry[..11]))
-            });
+        let from_root =
+            self.read_directory_prefix(self.root_first())
+                .ok()
+                .and_then(|(bytes, _)| {
+                    bytes
+                        .chunks_exact(32)
+                        .take_while(|entry| entry[0] != 0)
+                        .find(|entry| {
+                            entry[0] != 0xE5 && entry[11] & 0x58 == 0x08 && entry[11] != 0x0F
+                        })
+                        .map(|entry| oem_text(&entry[..11]))
+                });
         let label = from_root.or_else(|| {
             let at = self.boot_sector_offset() + if boot.kind == FatKind::Fat32 { 71 } else { 43 };
             let mut field = [0u8; 11];

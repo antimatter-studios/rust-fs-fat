@@ -5,8 +5,9 @@ use super::dir::{self, DirId};
 use super::WriteVolume;
 use crate::boot::FatKind;
 use crate::primitives::{classify_fat_value, FatValue};
+use crate::volume::Volume;
 use crate::{Error, Result};
-use fs_core::BlockDevice;
+use fs_core::{BlockDevice, BlockRead};
 use std::collections::HashSet;
 
 /// Entries read from the FAT in one go while scanning.
@@ -20,6 +21,16 @@ pub(crate) struct FsInfo {
     pub offset: u64,
     pub written_free: u32,
     pub written_next: u32,
+}
+
+/// What the active FAT says of the volume's clusters.
+pub(crate) struct FatScan {
+    /// How many are free.
+    pub free: u32,
+    /// The first free one that an entry leads to all the same.
+    pub leads_to_free: Option<u32>,
+    /// A bit for each, set when it is free.
+    pub is_free: Vec<u8>,
 }
 
 /// A piece of the active FAT kept while a chain is followed.
@@ -54,18 +65,9 @@ fn decode(kind: FatKind, bytes: &[u8], at: usize, cluster: u32) -> u32 {
     }
 }
 
-impl<Device: BlockDevice> WriteVolume<Device> {
-    /// The end-of-chain mark for the variant.
-    pub(crate) fn end_mark(&self) -> u32 {
-        match self.volume.boot().kind {
-            FatKind::Fat12 => 0xFFF,
-            FatKind::Fat16 => 0xFFFF,
-            FatKind::Fat32 => 0x0FFF_FFFF,
-        }
-    }
-
-    fn active_fat_offset(&self) -> u64 {
-        let boot = self.volume.boot();
+impl<Device: BlockRead> Volume<Device> {
+    pub(crate) fn active_fat_offset(&self) -> u64 {
+        let boot = self.boot();
         (u64::from(boot.reserved_sectors)
             + u64::from(boot.active_fat) * u64::from(boot.sectors_per_fat))
             * u64::from(boot.bytes_per_sector)
@@ -73,7 +75,7 @@ impl<Device: BlockDevice> WriteVolume<Device> {
 
     /// `count` consecutive FAT entries from `first`, from the active FAT.
     pub(crate) fn fat_entries(&self, first: u32, count: u32) -> Result<Vec<u32>> {
-        let boot = self.volume.boot();
+        let boot = self.boot();
         let kind = boot.kind;
         if count == 0 {
             return Ok(Vec::new());
@@ -85,14 +87,60 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         let (start, _) = entry_span(kind, first);
         let (end, length) = entry_span(kind, last);
         let mut bytes = vec![0u8; (end + length - start) as usize];
-        self.volume
-            .read_bytes(self.active_fat_offset() + start, &mut bytes)?;
+        self.read_bytes(self.active_fat_offset() + start, &mut bytes)?;
         Ok((first..=last)
             .map(|cluster| {
                 let (at, _) = entry_span(kind, cluster);
                 decode(kind, &bytes, (at - start) as usize, cluster)
             })
             .collect())
+    }
+
+    /// Reads the whole active FAT.
+    pub(crate) fn scan_fat(&self) -> Result<FatScan> {
+        let boot = self.boot();
+        let end = boot.cluster_count + 2;
+        // Two bits for each cluster: it is free, and an entry leads to it.
+        let bytes = end as usize / 8 + 1;
+        let mut is_free = vec![0u8; bytes];
+        let mut led_to = vec![0u8; bytes];
+        let mut free = 0u32;
+        let mut cluster = 2u32;
+        while cluster < end {
+            let count = SCAN_ENTRIES.min(end - cluster);
+            for (at, value) in (cluster..).zip(self.fat_entries(cluster, count)?) {
+                match classify_fat_value(boot.kind, value, end - 1) {
+                    FatValue::Free => {
+                        free += 1;
+                        is_free[at as usize / 8] |= 1 << (at % 8);
+                    }
+                    FatValue::Next(next) => led_to[next as usize / 8] |= 1 << (next % 8),
+                    _ => {}
+                }
+            }
+            cluster += count;
+        }
+        let both = is_free.iter().zip(&led_to).map(|(free, led)| free & led);
+        let first = (0u32..)
+            .zip(both)
+            .find(|(_, bits)| *bits != 0)
+            .map(|(at, bits)| at * 8 + bits.trailing_zeros());
+        Ok(FatScan {
+            free,
+            leads_to_free: first,
+            is_free,
+        })
+    }
+}
+
+impl<Device: BlockDevice> WriteVolume<Device> {
+    /// The end-of-chain mark for the variant.
+    pub(crate) fn end_mark(&self) -> u32 {
+        match self.volume.boot().kind {
+            FatKind::Fat12 => 0xFFF,
+            FatKind::Fat16 => 0xFFFF,
+            FatKind::Fat32 => 0x0FFF_FFFF,
+        }
     }
 
     fn fat_value_in(&self, window: &mut Window, cluster: u32) -> Result<u32> {
@@ -169,46 +217,18 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         Ok(self.follow_chain(first)?.0)
     }
 
-    /// Counts the free clusters of the active FAT. A file or folder
-    /// that leads to a free cluster, or starts at one, is refused: the cluster could be given to another file,
-    /// and writing through either would then change both.
+    /// Counts the free clusters of the active FAT. A file or folder that leads
+    /// to a free cluster, or starts at one, is refused: the cluster could be
+    /// given to another file, and writing through either would then change
+    /// both.
     pub(crate) fn scan_free(&self) -> Result<u32> {
-        let boot = self.volume.boot();
-        let end = boot.cluster_count + 2;
-        // Two bits for each cluster: it is free, and an entry leads to it.
-        let bytes = end as usize / 8 + 1;
-        let mut is_free = vec![0u8; bytes];
-        let mut led_to = vec![0u8; bytes];
-        let mut free = 0u32;
-        let mut cluster = 2u32;
-        while cluster < end {
-            let count = SCAN_ENTRIES.min(end - cluster);
-            for (at, value) in (cluster..).zip(self.fat_entries(cluster, count)?) {
-                match classify_fat_value(boot.kind, value, end - 1) {
-                    FatValue::Free => {
-                        free += 1;
-                        is_free[at as usize / 8] |= 1 << (at % 8);
-                    }
-                    FatValue::Next(next) => led_to[next as usize / 8] |= 1 << (next % 8),
-                    _ => {}
-                }
-            }
-            cluster += count;
+        let scan = self.volume.scan_fat()?;
+        if scan.leads_to_free.is_some() || self.starts_at_a_free_cluster(&scan.is_free)? {
+            return Err(Error::Dirty(
+                "a file or folder leads to a free cluster; check and repair the volume before writing",
+            ));
         }
-        let leads_to_free = Err(Error::Dirty(
-            "a file or folder leads to a free cluster; check and repair the volume before writing",
-        ));
-        if is_free
-            .iter()
-            .zip(&led_to)
-            .any(|(free, led)| free & led != 0)
-        {
-            return leads_to_free;
-        }
-        if self.starts_at_a_free_cluster(&is_free)? {
-            return leads_to_free;
-        }
-        Ok(free)
+        Ok(scan.free)
     }
 
     /// Whether a file or folder starts at a cluster whose bit is set in

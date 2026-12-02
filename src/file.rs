@@ -1,5 +1,4 @@
 use crate::directory::{parse_directory, DirectoryEntry};
-use crate::primitives::FatValue;
 use crate::volume::Volume;
 use crate::{Error, Result};
 use fs_core::BlockRead;
@@ -28,7 +27,8 @@ impl<Device: BlockRead> FileAPI for Volume<Device> {
     fn root_directory(&self) -> Result<Vec<DirectoryEntry>> {
         let boot = self.boot();
         if boot.kind == crate::FatKind::Fat32 {
-            let cluster = self.root_cluster_bytes(boot.root_cluster)?;
+            // What is sound of a damaged root, as the layers' `read_dir` lists.
+            let (cluster, _) = self.read_directory_prefix(boot.root_cluster)?;
             Ok(parse_directory(&cluster, boot.kind)?
                 .into_iter()
                 .filter(|entry| !entry.deleted)
@@ -112,32 +112,6 @@ impl<Device: BlockRead> File<'_, Device> {
             copied += chunk;
         }
         Ok(count)
-    }
-}
-
-impl<Device: BlockRead> Volume<Device> {
-    fn root_cluster_bytes(&self, first: u32) -> Result<Vec<u8>> {
-        let mut output = Vec::new();
-        let mut cluster = first;
-        let mut seen = std::collections::HashSet::new();
-        for _ in 0..self.boot().cluster_count {
-            if !seen.insert(cluster) {
-                return Err(Error::Invalid("root directory chain loops"));
-            }
-            let mut data = vec![0; self.boot().cluster_size() as usize];
-            self.read_cluster(cluster, &mut data)?;
-            let ended = data.chunks_exact(32).any(|entry| entry[0] == 0);
-            output.extend(data);
-            if ended {
-                break;
-            }
-            match self.fat_value(cluster)? {
-                FatValue::Next(next) => cluster = next,
-                FatValue::EndOfChain => break,
-                _ => return Err(Error::Invalid("root directory chain is damaged")),
-            }
-        }
-        Ok(output)
     }
 }
 
