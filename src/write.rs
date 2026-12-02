@@ -74,9 +74,9 @@ pub use ops::{EntryInfo, FileHandle};
 static NEXT_VOLUME: AtomicU64 = AtomicU64::new(1);
 
 /// Boot-sector state byte: the volume was not shut down cleanly.
-const STATE_DIRTY: u8 = 0x01;
+pub(crate) const STATE_DIRTY: u8 = 0x01;
 /// Boot-sector state byte: the volume has a disk error.
-const STATE_ERROR: u8 = 0x02;
+pub(crate) const STATE_ERROR: u8 = 0x02;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum State {
@@ -506,7 +506,7 @@ fn fsinfo_state<Device: BlockDevice>(
 }
 
 /// The offset of the boot sector's state byte, for the variants that have one.
-fn state_offset(kind: FatKind) -> Option<usize> {
+pub(crate) fn state_offset(kind: FatKind) -> Option<usize> {
     match kind {
         FatKind::Fat12 => None,
         FatKind::Fat16 => Some(37),

@@ -407,7 +407,44 @@ impl FatAdapter {
             });
         }
         findings.extend(self.fat_head_findings(source));
+        findings.extend(self.boot_state_findings(source));
         findings
+    }
+
+    /// What the boot sector of a FAT16 or FAT32 volume records of its state.
+    fn boot_state_findings(&self, source: &dyn BlockRead) -> Vec<Damage> {
+        let mut state = [0u8; 1];
+        let Some(at) = crate::write::state_offset(self.boot.kind) else {
+            return Vec::new();
+        };
+        let at = self.boot_at + at as u64;
+        if source.read_at(at, &mut state).is_err() {
+            return Vec::new();
+        }
+        let recorded = |bit: u8, severity, detail: &str| {
+            (state[0] & bit != 0).then(|| Damage {
+                kind: DamageKind::Recorded,
+                severity,
+                location: Extent::new(at, 1),
+                structure: "boot sector".into(),
+                detail: detail.into(),
+            })
+        };
+        [
+            recorded(
+                crate::write::STATE_DIRTY,
+                Severity::Notice,
+                "the boot sector marks the volume dirty",
+            ),
+            recorded(
+                crate::write::STATE_ERROR,
+                Severity::Warning,
+                "the boot sector records a disk error",
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     pub(super) fn fat_head_findings(&self, source: &dyn BlockRead) -> Vec<Damage> {

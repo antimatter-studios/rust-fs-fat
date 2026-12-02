@@ -493,3 +493,30 @@ fn a_missing_signature_does_not_excuse_a_boot_sector_that_is_not_one() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("signature"));
     assert!(same_file(&image, bytes.path()));
 }
+
+#[test]
+fn a_root_whose_chain_breaks_is_listed_with_a_warning() {
+    let dir = scratch("broken-root");
+    let image = sample("fat32", &dir);
+    let listing = fs(&image, &["ls", "/", "--text"]);
+    assert!(warnings_of(&listing).is_empty());
+    let boot = {
+        use std::io::Read;
+        let mut sector = [0u8; 512];
+        let mut file = std::fs::File::open(&image).unwrap();
+        file.read_exact(&mut sector).unwrap();
+        sector
+    };
+    let word = |at: usize| u32::from_le_bytes(boot[at..at + 4].try_into().unwrap());
+    let reserved = u64::from(u16::from_le_bytes([boot[14], boot[15]]));
+    for copy in 0..u64::from(boot[16]) {
+        let at = (reserved + copy * u64::from(word(36))) * 512 + u64::from(word(44)) * 4;
+        patch_at(&image, at, &0x0FFF_FFF0u32.to_le_bytes());
+    }
+    let out = fs(&image, &["ls", "/", "--text"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(out.stdout, listing.stdout);
+    let warnings = warnings_of(&out);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("root directory is damaged"));
+}

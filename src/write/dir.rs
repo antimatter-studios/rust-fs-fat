@@ -6,8 +6,9 @@ use super::names;
 use super::WriteVolume;
 use crate::boot::FatKind;
 use crate::directory::{short_checksum, short_name};
+use crate::volume::Volume;
 use crate::{Error, Result};
-use fs_core::BlockDevice;
+use fs_core::{BlockDevice, BlockRead};
 
 /// A directory's entries are limited to 65536 (2 MiB).
 const MAX_ENTRIES: usize = 65_536;
@@ -154,20 +155,20 @@ pub(crate) fn parse(bytes: &[u8]) -> Vec<Entry> {
     entries
 }
 
-impl<Device: BlockDevice> WriteVolume<Device> {
+impl<Device: BlockRead> Volume<Device> {
     pub(crate) fn root_id(&self) -> DirId {
-        match self.volume.boot().kind {
-            FatKind::Fat32 => DirId(self.volume.boot().root_cluster),
+        match self.boot().kind {
+            FatKind::Fat32 => DirId(self.boot().root_cluster),
             _ => DirId(0),
         }
     }
 
     pub(crate) fn cluster_bytes(&self) -> usize {
-        self.volume.boot().cluster_size() as usize
+        self.boot().cluster_size() as usize
     }
 
-    fn fixed_root_offset(&self) -> u64 {
-        let boot = self.volume.boot();
+    pub(crate) fn fixed_root_offset(&self) -> u64 {
+        let boot = self.boot();
         (u64::from(boot.reserved_sectors)
             + u64::from(boot.fat_count) * u64::from(boot.sectors_per_fat))
             * u64::from(boot.bytes_per_sector)
@@ -175,11 +176,10 @@ impl<Device: BlockDevice> WriteVolume<Device> {
 
     pub(crate) fn load_dir(&self, id: DirId) -> Result<DirStream> {
         if id.0 == 0 {
-            let boot = self.volume.boot();
+            let boot = self.boot();
             let length = u64::from(boot.root_dir_sectors) * u64::from(boot.bytes_per_sector);
             let mut bytes = vec![0u8; length as usize];
-            self.volume
-                .read_bytes(self.fixed_root_offset(), &mut bytes)?;
+            self.read_bytes(self.fixed_root_offset(), &mut bytes)?;
             return Ok(DirStream {
                 id,
                 bytes,
@@ -190,9 +190,8 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         let size = self.cluster_bytes();
         let mut bytes = vec![0u8; clusters.len() * size];
         for (index, cluster) in clusters.iter().enumerate() {
-            let offset = self.volume.cluster_offset(*cluster)?;
-            self.volume
-                .read_bytes(offset, &mut bytes[index * size..(index + 1) * size])?;
+            let offset = self.cluster_offset(*cluster)?;
+            self.read_bytes(offset, &mut bytes[index * size..(index + 1) * size])?;
         }
         Ok(DirStream {
             id,
@@ -200,7 +199,9 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             clusters,
         })
     }
+}
 
+impl<Device: BlockDevice> WriteVolume<Device> {
     /// Writes `data` at `offset` in the directory stream, in pieces that stay
     /// inside one cluster each. The stream's copy is updated too.
     pub(crate) fn write_dir_bytes(
