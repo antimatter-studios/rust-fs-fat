@@ -143,13 +143,19 @@ impl<Device: BlockRead> VolumeAPI for Volume<Device> {
                 detail,
             });
         }
-        // A folder or file cut short this way otherwise looks whole.
-        let broken = match self.scan_fat().map(|scan| scan.leads_to_free) {
-            Ok(None) => None,
-            Ok(Some(cluster)) => Some(format!(
-                "a cluster chain leads to cluster {cluster}, which is free: the file or folder \
-                 it belongs to may be cut short, and the volume is not written to"
-            )),
+        // What stops a write, as the writer itself asks it. A folder or file cut
+        // short this way otherwise looks whole.
+        let broken = match self.scan_fat() {
+            Ok(scan) => match self.free_clusters_in_use(&scan) {
+                Ok(why) => why.map(|why| match scan.leads_to_free {
+                    Some(cluster) => format!(
+                        "a cluster chain leads to cluster {cluster}, which is free: the file or \
+                         folder it belongs to may be cut short, and the volume is not written to"
+                    ),
+                    None => why.to_string(),
+                }),
+                Err(error) => Some(format!("the folders cannot be read: {error}")),
+            },
             Err(error) => Some(format!("the FAT cannot be read whole: {error}")),
         };
         if let Some(detail) = broken {

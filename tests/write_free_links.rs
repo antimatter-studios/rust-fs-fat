@@ -3,6 +3,7 @@
 
 mod support;
 
+use fs_core::layers::VolumeAPI;
 use fs_fat32::write::WriteVolume;
 use fs_fat32::{Error, FatKind};
 use support::{image, Disk, Layout};
@@ -121,5 +122,44 @@ fn a_folder_that_cannot_be_read_refuses_writing() {
         // Its chain leads to itself, so it never ends.
         layout.set_entry(&disk, first as usize, first);
         assert!(WriteVolume::mount(disk).is_err(), "{kind:?}");
+    }
+}
+
+/// Where writing is refused, the volume's health says why.
+#[test]
+fn health_says_why_writing_is_refused() {
+    for kind in KINDS {
+        let (sound, layout, first) = with_full_folder(kind);
+        let mut volume = WriteVolume::mount(sound.clone()).unwrap();
+        let file = volume.create_file("/KEPT").unwrap();
+        volume.write(&file, 0, &[5; 300]).unwrap();
+        let kept = volume.stat("/KEPT").unwrap().first_cluster;
+        volume.unmount().unwrap();
+        let state = if kind == FatKind::Fat32 { 65 } else { 37 };
+        type Damage = fn(&Disk, &Layout, u32, u32, u64);
+        let cases: [(&str, &str, Damage); 5] = [
+            ("starts at a free cluster", "free", |d, l, _, kept, _| {
+                l.set_entry(d, kept as usize, 0)
+            }),
+            ("leads to a free cluster", "free", |d, l, sub, _, _| {
+                l.set_entry(d, sub as usize, l.clusters as u32 + 1)
+            }),
+            ("loops", "folder cannot be read", |d, l, sub, _, _| {
+                l.set_entry(d, sub as usize, sub)
+            }),
+            ("marked dirty", "dirty", |d, _, _, _, at| d.patch(at, &[1])),
+            ("records an error", "error", |d, _, _, _, at| {
+                d.patch(at, &[2])
+            }),
+        ];
+        for (what, says, damage) in cases {
+            let disk = sound.snapshot();
+            damage(&disk, &layout, first, kept, state);
+            let refused = WriteVolume::mount(disk.clone()).is_err();
+            let health = fs_fat32::Volume::open(disk).unwrap().health().unwrap();
+            let said = health.findings.iter().any(|f| f.detail.contains(says));
+            assert_eq!(said, refused, "{kind:?} {what}: {health:?}");
+            assert!(refused || kind == FatKind::Fat12, "{kind:?} {what}");
+        }
     }
 }
