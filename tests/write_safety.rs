@@ -435,3 +435,23 @@ fn flush_asks_the_device_to_flush() {
     volume.flush().unwrap();
     assert_eq!(disk.flushes(), before + 1);
 }
+
+/// What a second writer's own reading of the volume tells it. Somebody who
+/// mounted it to write and changed nothing leaves no mark; the first change
+/// does, except on FAT12, which has nowhere to put one.
+#[test]
+fn an_idle_mount_of_ours_leaves_no_mark_and_a_changed_one_does() {
+    for kind in KINDS {
+        let (disk, layout) = image(kind);
+        let mut first = WriteVolume::mount(disk.clone()).unwrap();
+        assert!(!dirty_flags(&disk, &layout).0, "{kind:?}");
+        // NOT COVERED: an idle mount does not refuse another writer.
+        drop(WriteVolume::mount(disk.clone()).unwrap());
+        first.mkdir("/made").unwrap();
+        match WriteVolume::mount(disk.clone()) {
+            Err(Error::Dirty(_)) => assert_ne!(kind, FatKind::Fat12),
+            Ok(_) => assert_eq!(kind, FatKind::Fat12, "only FAT12 has no flag"),
+            Err(other) => panic!("{kind:?}: {other}"),
+        }
+    }
+}

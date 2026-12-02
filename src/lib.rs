@@ -3,6 +3,8 @@
 pub mod boot;
 pub mod directory;
 pub mod file;
+#[cfg(any(unix, windows))]
+mod in_use;
 pub mod layers;
 pub mod mkfs;
 pub mod primitives;

@@ -461,3 +461,50 @@ fn the_serial_defaults_to_something_from_the_clock() {
     let layout = plan(8 * MIB, &FormatOptions::default()).unwrap();
     assert_ne!(layout.serial, 0);
 }
+
+/// Who else counts as a user of a target is src/in_use.rs's tests.
+#[test]
+fn format_path_refuses_a_target_in_use_and_writes_nothing() {
+    let path = std::env::temp_dir().join(format!("fat-mkfs-in-use-{}.img", std::process::id()));
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(3 * MIB)
+        .unwrap();
+    let stamp = || {
+        let found = std::fs::metadata(&path).unwrap();
+        (found.len(), found.modified().unwrap())
+    };
+    let before = stamp();
+    let lock = std::fs::File::open(&path).unwrap();
+    lock.lock().unwrap();
+    // One would also grow the file.
+    for size in [None, Some(8 * MIB)] {
+        let error = format_path(
+            &path,
+            &FormatOptions {
+                size,
+                ..options(None)
+            },
+        )
+        .unwrap_err();
+        let wanted = format!(
+            "{} is in use, so nothing was written: another process holds a lock on it; \
+             unmount, detach or close it, and run again",
+            path.display()
+        );
+        assert!(error.to_string().contains(&wanted), "{error}");
+        assert_eq!(stamp(), before, "{size:?}");
+    }
+    drop(lock);
+    let layout = format_path(
+        &path,
+        &FormatOptions {
+            size: Some(8 * MIB),
+            ..options(None)
+        },
+    )
+    .unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 8 * MIB);
+    assert_eq!(open_path(&path, 0).unwrap().boot().kind, layout.kind);
+    std::fs::remove_file(&path).unwrap();
+}

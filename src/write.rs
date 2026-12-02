@@ -21,6 +21,11 @@
 //!
 //! # Dirty and clean
 //!
+//! The flags are also all that tells one writer of another, and they tell only of
+//! a change: a volume this crate has mounted to write and not changed carries no
+//! mark, a FAT12 volume never does, and a path is not asked whether it is mounted.
+//! Whether another system marks a volume it has mounted is not known here.
+//!
 //! FAT16 and FAT32 record whether the volume was shut down cleanly in two
 //! places: the boot sector's state byte (bit 0 dirty, bit 1 disk error) and
 //! the top bits of FAT entry 1 (a clean-shutdown bit and a no-hard-error bit).

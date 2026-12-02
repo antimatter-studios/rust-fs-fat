@@ -50,6 +50,10 @@ rust-fs-core = { version = "=0.5.1", features = ["layers"] }
 # through rust-fs-core's `layers` feature.
 serde = { version = "=1.0.229", features = ["derive"] }
 
+# The mount list on macOS (src/in_use.rs). MIT/Apache-2.0, already in the tree.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # The same rust-fs-core, with `test-support` for the tests alone: their
 # volumes live in image files on disk (fs_core::test_support::FileVolume,
