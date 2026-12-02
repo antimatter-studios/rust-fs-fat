@@ -131,7 +131,8 @@ impl<Device: BlockDevice> WriteVolume<Device> {
     /// with [`Error::Invalid`], naming the signature, and must be repaired
     /// first. A volume that is marked dirty or in error is refused with
     /// [`Error::Dirty`] rather than written to, and so is one on which a
-    /// cluster chain leads to a free cluster. Nothing is written until the
+    /// file or folder starts at or leads to a free cluster, or a folder cannot
+    /// be read. Nothing is written until the
     /// first change.
     pub fn mount(device: Device) -> Result<Self> {
         if !device.is_writable() {

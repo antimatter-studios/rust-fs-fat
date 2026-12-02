@@ -76,3 +76,50 @@ fn the_refusal_says_why_and_a_sound_volume_is_not_refused() {
         assert!(WriteVolume::mount(disk).is_err(), "{kind:?}: back");
     }
 }
+
+#[test]
+fn a_write_elsewhere_never_takes_the_first_cluster_of_a_file() {
+    for kind in KINDS {
+        for path in ["/KEPT", "/SUB/KEPT"] {
+            let (disk, layout) = image(kind);
+            let mut volume = WriteVolume::mount(disk.clone()).unwrap();
+            volume.mkdir("/SUB").unwrap();
+            let file = volume.create_file(path).unwrap();
+            volume.write(&file, 0, &[5; 300]).unwrap();
+            let first = volume.stat(path).unwrap().first_cluster;
+            volume.unmount().unwrap();
+            layout.set_entry(&disk, first as usize, 0);
+            let before = disk.snapshot();
+            match WriteVolume::mount(disk.clone()) {
+                Err(error) => {
+                    assert!(error.to_string().contains("free cluster"), "{error}");
+                    disk.assert_same(&before, "a refused mount");
+                }
+                Ok(mut volume) => {
+                    // What happens if it is mounted all the same.
+                    let victim = volume.create_file("/VICTIM").unwrap();
+                    while volume.free_clusters() > 0 {
+                        let end = volume.len(&victim).unwrap();
+                        volume.write(&victim, end, &[7; 512]).unwrap();
+                    }
+                    let kept = volume.open(path).unwrap();
+                    let mut read = [0; 300];
+                    let _ = volume.read(&kept, 0, &mut read);
+                    assert!(read == [5; 300], "{kind:?} {path}: its data is gone");
+                    panic!("{kind:?} {path}: mounted for writing");
+                }
+            }
+        }
+    }
+}
+
+/// What is in a folder that cannot be read is not known to be safe.
+#[test]
+fn a_folder_that_cannot_be_read_refuses_writing() {
+    for kind in KINDS {
+        let (disk, layout, first) = with_full_folder(kind);
+        // Its chain leads to itself, so it never ends.
+        layout.set_entry(&disk, first as usize, first);
+        assert!(WriteVolume::mount(disk).is_err(), "{kind:?}");
+    }
+}
