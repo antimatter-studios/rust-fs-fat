@@ -167,20 +167,40 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         Ok(self.follow_chain(first)?.0)
     }
 
-    /// Counts the free clusters of the active FAT.
+    /// Counts the free clusters of the active FAT. An entry that leads to a
+    /// free cluster is refused: the cluster could be given to another file,
+    /// and writing through either would then change both.
     pub(crate) fn scan_free(&self) -> Result<u32> {
         let boot = self.volume.boot();
+        let end = boot.cluster_count + 2;
+        // Two bits for each cluster: it is free, and an entry leads to it.
+        let bytes = end as usize / 8 + 1;
+        let mut is_free = vec![0u8; bytes];
+        let mut led_to = vec![0u8; bytes];
         let mut free = 0u32;
         let mut cluster = 2u32;
-        let end = boot.cluster_count + 2;
         while cluster < end {
             let count = SCAN_ENTRIES.min(end - cluster);
-            free += self
-                .fat_entries(cluster, count)?
-                .iter()
-                .filter(|entry| **entry == 0)
-                .count() as u32;
+            for (at, value) in (cluster..).zip(self.fat_entries(cluster, count)?) {
+                match classify_fat_value(boot.kind, value, end - 1) {
+                    FatValue::Free => {
+                        free += 1;
+                        is_free[at as usize / 8] |= 1 << (at % 8);
+                    }
+                    FatValue::Next(next) => led_to[next as usize / 8] |= 1 << (next % 8),
+                    _ => {}
+                }
+            }
             cluster += count;
+        }
+        if is_free
+            .iter()
+            .zip(&led_to)
+            .any(|(free, led)| free & led != 0)
+        {
+            return Err(Error::Dirty(
+                "a cluster chain leads to a free cluster; check and repair the volume before writing",
+            ));
         }
         Ok(free)
     }

@@ -1,0 +1,78 @@
+//! A volume on which a chain leads to a free cluster takes no writes: the
+//! free cluster could be given to another file, and then both would use it.
+
+mod support;
+
+use fs_fat32::write::WriteVolume;
+use fs_fat32::{Error, FatKind};
+use support::{image, Disk, Layout};
+
+const KINDS: [FatKind; 3] = [FatKind::Fat12, FatKind::Fat16, FatKind::Fat32];
+
+fn end_mark(kind: FatKind) -> u32 {
+    match kind {
+        FatKind::Fat12 => 0xFFF,
+        FatKind::Fat16 => 0xFFFF,
+        FatKind::Fat32 => 0x0FFF_FFFF,
+    }
+}
+
+/// A volume with `/SUB`, its one cluster full of entries.
+fn with_full_folder(kind: FatKind) -> (Disk, Layout, u32) {
+    let (disk, layout) = image(kind);
+    let mut volume = WriteVolume::mount(disk.clone()).unwrap();
+    volume.mkdir("/SUB").unwrap();
+    let first = volume.stat("/SUB").unwrap().first_cluster;
+    let per_cluster = volume.boot().cluster_size() as usize / 32;
+    for index in 0..per_cluster - 2 {
+        volume.create_file(&format!("/SUB/S{index}")).unwrap();
+    }
+    volume.unmount().unwrap();
+    (disk, layout, first)
+}
+
+#[test]
+fn a_write_elsewhere_never_takes_a_cluster_a_folder_leads_to() {
+    for kind in KINDS {
+        let (disk, layout, first) = with_full_folder(kind);
+        // The folder leads to the free cluster that is given out next.
+        let next = {
+            let mut volume = WriteVolume::mount(disk.snapshot()).unwrap();
+            let file = volume.create_file("/NEXT").unwrap();
+            volume.write(&file, 0, b"x").unwrap();
+            volume.stat("/NEXT").unwrap().first_cluster
+        };
+        layout.set_entry(&disk, first as usize, next);
+        let before = disk.snapshot();
+        let Ok(mut volume) = WriteVolume::mount(disk.clone()) else {
+            disk.assert_same(&before, "a refused mount");
+            continue;
+        };
+        // What happens if it is mounted all the same.
+        let file = volume.create_file("/VICTIM").unwrap();
+        volume.write(&file, 0, &[0; 300]).unwrap();
+        let _ = volume.create_file("/SUB/INTRUDER");
+        let mut read = [1; 300];
+        volume.read(&file, 0, &mut read).unwrap();
+        assert!(read == [0; 300], "{kind:?}: another file's data changed");
+        panic!("{kind:?}: the volume was mounted for writing");
+    }
+}
+
+#[test]
+fn the_refusal_says_why_and_a_sound_volume_is_not_refused() {
+    for kind in KINDS {
+        let (disk, layout, first) = with_full_folder(kind);
+        WriteVolume::mount(disk.clone()).unwrap().unmount().unwrap();
+        let last = layout.clusters + 1;
+        // Forward to the last cluster, which is free, and from it back.
+        layout.set_entry(&disk, first as usize, last as u32);
+        let error = WriteVolume::mount(disk.clone()).err().expect("refused");
+        assert!(matches!(error, Error::Dirty(_)), "{kind:?}: {error}");
+        assert!(error.to_string().contains("free cluster"), "{error}");
+        layout.set_entry(&disk, last, end_mark(kind));
+        WriteVolume::mount(disk.clone()).unwrap().unmount().unwrap();
+        layout.set_entry(&disk, last, first + 40);
+        assert!(WriteVolume::mount(disk).is_err(), "{kind:?}: back");
+    }
+}
