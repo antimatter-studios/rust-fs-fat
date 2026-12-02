@@ -1,11 +1,13 @@
 //! The FAT as the writer uses it: reading entries, following chains,
 //! counting and allocating free clusters, and keeping the FAT32 FSInfo hints.
 
+use super::dir::{self, DirId};
 use super::WriteVolume;
 use crate::boot::FatKind;
 use crate::primitives::{classify_fat_value, FatValue};
 use crate::{Error, Result};
 use fs_core::BlockDevice;
+use std::collections::HashSet;
 
 /// Entries read from the FAT in one go while scanning.
 const SCAN_ENTRIES: u32 = 16_384;
@@ -167,22 +169,77 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         Ok(self.follow_chain(first)?.0)
     }
 
-    /// Counts the free clusters of the active FAT.
+    /// Counts the free clusters of the active FAT. A file or folder
+    /// that leads to a free cluster, or starts at one, is refused: the cluster could be given to another file,
+    /// and writing through either would then change both.
     pub(crate) fn scan_free(&self) -> Result<u32> {
         let boot = self.volume.boot();
+        let end = boot.cluster_count + 2;
+        // Two bits for each cluster: it is free, and an entry leads to it.
+        let bytes = end as usize / 8 + 1;
+        let mut is_free = vec![0u8; bytes];
+        let mut led_to = vec![0u8; bytes];
         let mut free = 0u32;
         let mut cluster = 2u32;
-        let end = boot.cluster_count + 2;
         while cluster < end {
             let count = SCAN_ENTRIES.min(end - cluster);
-            free += self
-                .fat_entries(cluster, count)?
-                .iter()
-                .filter(|entry| **entry == 0)
-                .count() as u32;
+            for (at, value) in (cluster..).zip(self.fat_entries(cluster, count)?) {
+                match classify_fat_value(boot.kind, value, end - 1) {
+                    FatValue::Free => {
+                        free += 1;
+                        is_free[at as usize / 8] |= 1 << (at % 8);
+                    }
+                    FatValue::Next(next) => led_to[next as usize / 8] |= 1 << (next % 8),
+                    _ => {}
+                }
+            }
             cluster += count;
         }
+        let leads_to_free = Err(Error::Dirty(
+            "a file or folder leads to a free cluster; check and repair the volume before writing",
+        ));
+        if is_free
+            .iter()
+            .zip(&led_to)
+            .any(|(free, led)| free & led != 0)
+        {
+            return leads_to_free;
+        }
+        if self.starts_at_a_free_cluster(&is_free)? {
+            return leads_to_free;
+        }
         Ok(free)
+    }
+
+    /// Whether a file or folder starts at a cluster whose bit is set in
+    /// `is_free`. A folder that cannot be read is refused: what is in it is
+    /// not known.
+    fn starts_at_a_free_cluster(&self, is_free: &[u8]) -> Result<bool> {
+        let boot = self.volume.boot();
+        let clusters = 2..boot.cluster_count + 2;
+        let mut seen = HashSet::new();
+        let mut folders = vec![self.root_id()];
+        while let Some(folder) = folders.pop() {
+            let stream = self.load_dir(folder).map_err(|error| match error {
+                Error::Device(error) => Error::Device(error),
+                _ => Error::Dirty(
+                    "a folder cannot be read; check and repair the volume before writing",
+                ),
+            })?;
+            for entry in dir::parse(&stream.bytes) {
+                let first = entry.first_cluster(boot.kind);
+                if entry.is_dot() || entry.attributes() & 0x08 != 0 || !clusters.contains(&first) {
+                    continue;
+                }
+                if is_free[first as usize / 8] & (1 << (first % 8)) != 0 {
+                    return Ok(true);
+                }
+                if entry.is_dir() && seen.insert(first) {
+                    folders.push(DirId(first));
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Finds `count` free clusters, searching on from the last allocation and
