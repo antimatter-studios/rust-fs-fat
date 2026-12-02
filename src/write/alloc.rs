@@ -234,15 +234,19 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         if new.is_empty() {
             return Ok(());
         }
-        let mut updates = Vec::with_capacity(new.len() + 1);
-        if let Some(previous) = previous {
-            updates.push((previous, new[0]));
-        }
+        let mut updates = Vec::with_capacity(new.len());
         for pair in new.windows(2) {
             updates.push((pair[0], pair[1]));
         }
         updates.push((*new.last().expect("not empty"), self.end_mark()));
-        self.write_fat_entries(&updates)
+        // The new clusters' own entries are complete in every FAT copy before
+        // anything links to them: a stop in between must not leave a chain
+        // that leads to a free cluster.
+        self.write_fat_entries(&updates)?;
+        match previous {
+            Some(previous) => self.write_fat_entries(&[(previous, new[0])]),
+            None => Ok(()),
+        }
     }
 
     /// Frees `clusters`, which must be the tail (or all) of a chain.
@@ -254,14 +258,13 @@ impl<Device: BlockDevice> WriteVolume<Device> {
     }
 
     /// Cuts a chain to its first `keep` clusters (at least one) and frees the
-    /// rest, ending the kept part first in the same write.
+    /// rest, ending the kept part in every FAT copy before anything is freed.
     pub(crate) fn shrink_chain(&mut self, chain: &[u32], keep: usize) -> Result<()> {
         if keep >= chain.len() {
             return Ok(());
         }
-        let mut updates = Vec::with_capacity(chain.len() - keep + 1);
-        updates.push((chain[keep - 1], self.end_mark()));
-        updates.extend(chain[keep..].iter().map(|cluster| (*cluster, 0)));
+        self.write_fat_entries(&[(chain[keep - 1], self.end_mark())])?;
+        let updates: Vec<(u32, u32)> = chain[keep..].iter().map(|cluster| (*cluster, 0)).collect();
         self.write_fat_entries(&updates)?;
         self.free += (chain.len() - keep) as u32;
         Ok(())
