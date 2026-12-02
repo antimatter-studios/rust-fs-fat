@@ -28,8 +28,9 @@
 //! written to the boot sector and to the root directory as a label entry.
 
 use crate::boot::{BootSector, FatKind};
+use crate::in_use::{self, Device};
 use crate::{Error, Result};
-use fs_core::{BlockDevice, FileDevice};
+use fs_core::BlockDevice;
 use std::path::Path;
 
 /// The FAT32 reserved sector that holds the FSInfo structure.
@@ -644,27 +645,39 @@ pub fn format(device: &dyn BlockDevice, options: &FormatOptions) -> Result<Layou
 /// A file that does not exist is created and given `options.size` bytes (plus
 /// `options.offset`), which is then required. A file shorter than the volume
 /// needs is extended.
+///
+/// A target in use -- mounted, attached to a loop device over the same bytes,
+/// held by the kernel, locked -- or whose use cannot be found out is refused
+/// before anything is written, as an I/O error of kind `ResourceBusy` in
+/// [`Error::Device`]. An image that cannot be locked is formatted all the same.
+/// What is not seen: another computer using the same disk, and a program that
+/// takes no file lock on an image. On Windows a disk or a volume is refused.
 pub fn format_path(path: &Path, options: &FormatOptions) -> Result<Layout> {
-    let existing = std::fs::metadata(path).ok().map(|metadata| metadata.len());
-    if existing.is_none() || options.size.is_some() {
-        let size = options
-            .size
-            .ok_or(Error::Invalid("a new image file needs a size"))?;
-        let wanted = options
-            .offset
-            .checked_add(size)
-            .ok_or(Error::Invalid("the volume extends beyond the largest file"))?;
-        if existing.is_none_or(|length| length < wanted) {
-            let file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(path)
-                .map_err(|error| Error::Device(fs_core::Error::Io(error)))?;
-            file.set_len(wanted)
-                .map_err(|error| Error::Device(fs_core::Error::Io(error)))?;
-        }
+    let failed = |error: std::io::Error| Error::Device(fs_core::Error::Io(error));
+    let exists = path.exists();
+    let wanted = match options.size {
+        Some(size) => Some(
+            options
+                .offset
+                .checked_add(size)
+                .ok_or(Error::Invalid("the volume extends beyond the largest file"))?,
+        ),
+        None if exists => None,
+        None => return Err(Error::Invalid("a new image file needs a size")),
+    };
+    if !exists {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(failed)?;
+        file.set_len(wanted.unwrap_or(0)).map_err(failed)?;
     }
-    let device = FileDevice::open_rw(path)?;
+    let end = wanted.unwrap_or(u64::MAX);
+    let mut device = Device::open(path, options.offset, end)
+        .map_err(|error| in_use::device_error(error, path))?;
+    if let Some(wanted) = wanted {
+        device.grow(wanted).map_err(failed)?;
+    }
     format(&device, options)
 }
