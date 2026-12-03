@@ -28,8 +28,8 @@ jobs:
         with:
           persist-credentials: false
       - name: C toolchain for the gated runner
-        if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+        if: runner.os == 'Linux'
+        run: bash scripts/ci-ensure-build-essential.sh
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
           toolchain: 1.95.0
@@ -71,8 +71,8 @@ jobs:
         with:
           persist-credentials: false
       - name: C toolchain for the gated runner
-        if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+        if: runner.os == 'Linux'
+        run: bash scripts/ci-ensure-build-essential.sh
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
           toolchain: 1.95.0
@@ -136,8 +136,7 @@ jobs:
           persist-credentials: false
           path: fs-linux-test-harness
       - name: C toolchain for the gated runner
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+        run: bash scripts/ci-ensure-build-essential.sh
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
           toolchain: 1.95.0
@@ -217,8 +216,8 @@ jobs:
           persist-credentials: false
           path: rust-fs-core
       - name: C toolchain for the gated runner
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+        working-directory: rust-fs-fat
+        run: bash scripts/ci-ensure-build-essential.sh
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
           toolchain: 1.95.0
@@ -226,6 +225,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq jq python3
+      - name: Check C toolchain setup
+        working-directory: rust-fs-fat
+        run: bash tests/scripts/ci-ensure-build-essential.sh
       - name: Stage the tool under every name
         working-directory: rust-fs-fat
         run: bash scripts/cli-install.sh
