@@ -170,14 +170,14 @@ jobs:
           # .vm-share is the directory the guest sees as /share.
           include-hidden-files: true
           path: |
-            rust-fs-fat/.vm-share/fat-validation/*.fsck
-            rust-fs-fat/.vm-share/fat-validation/*.manifest
-            rust-fs-fat/.vm-share/fat-validation/*.recipe
-            rust-fs-fat/.vm-share/fat-validation/tools.txt
-            rust-fs-fat/.vm-share/fat-format/*.check
-            rust-fs-fat/.vm-share/fat-format/tools.txt
-            rust-fs-fat/.vm-share/fat-write/*.inspect
-            rust-fs-fat/.vm-share/fat-write/tools.txt
+            rust-fs-fat/.vm-share/fat-validation/*/*.fsck
+            rust-fs-fat/.vm-share/fat-validation/*/*.manifest
+            rust-fs-fat/.vm-share/fat-validation/*/*.recipe
+            rust-fs-fat/.vm-share/fat-validation/*/tools.txt
+            rust-fs-fat/.vm-share/fat-format/*/*.check
+            rust-fs-fat/.vm-share/fat-format/*/tools.txt
+            rust-fs-fat/.vm-share/fat-write/*/*.inspect
+            rust-fs-fat/.vm-share/fat-write/*/tools.txt
           if-no-files-found: ignore
 
   # THE COMMAND-LINE TOOL AS INSTALLED, and the release tarball built from it,

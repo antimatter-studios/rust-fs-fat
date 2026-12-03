@@ -106,9 +106,7 @@ fn scp(from: &str, to: &str) {
 }
 
 fn work_dir() -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/fat-windows");
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    files::create_run_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/fat-windows"))
 }
 
 /// A disk image: a 1 MiB gap holding an MBR with one partition, then the volume.
@@ -304,28 +302,35 @@ fn run_windows(vhd: &Path) -> Record {
     // One check at a time: two chkdsk runs at once on the guest compete for
     // shadow-copy storage and the loser reports "insufficient storage".
     let _turn = VM.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let dir = work_dir();
-    let base = vhd.file_name().unwrap().to_string_lossy().to_string();
-    ssh("powershell -NoProfile -Command \"New-Item -ItemType Directory -Force fatval | Out-Null\"");
-    scp(&vhd.to_string_lossy(), &format!("{}:fatval/{base}", host()));
+    let dir = vhd.parent().unwrap();
+    // create_run_dir gives each run a distinct name without shell metacharacters.
+    let remote = format!("fatval/{}", dir.file_name().unwrap().to_str().unwrap());
+    let base = vhd.file_name().unwrap().to_str().unwrap();
+    ssh(&format!(
+        "powershell -NoProfile -Command \"New-Item -ItemType Directory -Force fatval -ErrorAction Stop | Out-Null; New-Item -ItemType Directory '{remote}' -ErrorAction Stop | Out-Null\""
+    ));
+    scp(
+        &vhd.to_string_lossy(),
+        &format!("{}:{remote}/{base}", host()),
+    );
     scp(
         &format!(
             "{}/validation/windows-check.ps1",
             env!("CARGO_MANIFEST_DIR")
         ),
-        &format!("{}:fatval/windows-check.ps1", host()),
+        &format!("{}:{remote}/windows-check.ps1", host()),
     );
     let result = format!("{base}.result");
     ssh(&format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -File fatval/windows-check.ps1 -Vhd fatval/{base} -Result fatval/{result}"
+        "powershell -NoProfile -ExecutionPolicy Bypass -File {remote}/windows-check.ps1 -Vhd {remote}/{base} -Result {remote}/{result}"
     ));
     let local = dir.join(&result);
     scp(
-        &format!("{}:fatval/{result}", host()),
+        &format!("{}:{remote}/{result}", host()),
         &local.to_string_lossy(),
     );
     ssh(&format!(
-        "powershell -NoProfile -Command \"Remove-Item -Force fatval/{base}\""
+        "powershell -NoProfile -Command \"Remove-Item -LiteralPath '{remote}' -Recurse -Force -ErrorAction Stop\""
     ));
     parse(&std::fs::read_to_string(&local).unwrap())
 }

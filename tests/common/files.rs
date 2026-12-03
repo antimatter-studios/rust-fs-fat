@@ -5,7 +5,27 @@
 use fs_core::test_support::{FileVolume, CHUNK};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Reserves a fresh directory, even when separate invocations share a checkout.
+pub fn create_run_dir(parent: &Path) -> PathBuf {
+    std::fs::create_dir_all(parent).unwrap();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let pid = std::process::id();
+    for suffix in 0u32.. {
+        let path = parent.join(format!("run-{pid}-{stamp}-{suffix}"));
+        match std::fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("create {}: {error}", path.display()),
+        }
+    }
+    unreachable!()
+}
 
 /// A copy of the file at `path` on disk, removed when dropped.
 pub fn copy_of(path: &Path) -> FileVolume {

@@ -65,7 +65,8 @@ impl Disk {
     }
 
     /// Dirties all the regions a zero-offset format is expected to initialise.
-    /// The rest of the volume starts sparse unless a test inspects it too.
+    /// Dirties one free cluster after the FAT32 root to catch reads that
+    /// advance one cluster too far. The rest starts sparse.
     pub fn dirty_format_metadata(
         len: u64,
         options: &fs_fat32::mkfs::FormatOptions,
@@ -74,14 +75,14 @@ impl Disk {
         assert_eq!(options.offset, 0);
         let layout = fs_fat32::mkfs::plan(len, options).unwrap();
         let data = u64::from(layout.first_data_sector) * u64::from(layout.bytes_per_sector);
-        let root = if layout.kind == FatKind::Fat32 {
-            layout.cluster_bytes()
+        let root_and_guard = if layout.kind == FatKind::Fat32 {
+            2 * layout.cluster_bytes()
         } else {
             0
         };
         let disk = Self::zeroed(len);
         if byte != 0 {
-            disk.fill(0, data + root, byte);
+            disk.fill(0, data + root_and_guard, byte);
         }
         disk
     }

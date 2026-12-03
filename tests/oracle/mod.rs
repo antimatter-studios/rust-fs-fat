@@ -35,22 +35,26 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Where a test writes the files the tools read, as the test sees it.
-pub fn work_dir(name: &str) -> PathBuf {
-    let dir = match mode() {
-        Mode::Guest => PathBuf::from("/share").join(name),
-        Mode::Vm => root().join(".vm-share").join(name),
-    };
-    std::fs::create_dir_all(&dir).expect("create the oracle work directory");
-    dir
+fn share_dir() -> PathBuf {
+    match mode() {
+        Mode::Guest => PathBuf::from("/share"),
+        Mode::Vm => root().join(".vm-share"),
+    }
 }
 
-/// The path of a file under [`work_dir`] as the tools see it.
-pub fn tool_path(name: &str, file: &Path) -> String {
+/// A fresh directory for a suite's images and oracle records.
+pub fn work_dir(name: &str) -> PathBuf {
+    crate::files::create_run_dir(&share_dir().join(name))
+}
+
+/// The path of a file under this run's work directory as the tools see it.
+pub fn tool_path(work: &Path, file: &Path) -> String {
+    assert!(file.starts_with(work), "the file is outside the oracle run");
     let relative = file
-        .strip_prefix(work_dir(name))
-        .expect("the file is under the work directory");
-    format!("/share/{name}/{}", relative.display())
+        .strip_prefix(share_dir())
+        .expect("the oracle run is under the VM share");
+    let components: Vec<_> = relative.iter().map(|name| name.to_str().unwrap()).collect();
+    format!("/share/{}", components.join("/"))
 }
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -121,7 +125,7 @@ pub struct Check {
 
 /// Runs the independent checks over `images` (files under `work`) in one call
 /// and returns each image's record, in order, with the tool versions.
-pub fn check_images(work: &str, images: &[PathBuf]) -> (Vec<Check>, String) {
+pub fn check_images(work: &Path, images: &[PathBuf]) -> (Vec<Check>, String) {
     let paths: Vec<String> = images.iter().map(|p| tool_path(work, p)).collect();
     exec_ok(&format!(
         "bash validation/check-image.sh {}",
@@ -219,7 +223,7 @@ pub struct Inspect {
 
 /// Runs the three independent tools over `images` (under `work`) in one call.
 /// Returns each image's record and the tool versions.
-pub fn inspect_images(work: &str, images: &[PathBuf]) -> (Vec<Inspect>, String) {
+pub fn inspect_images(work: &Path, images: &[PathBuf]) -> (Vec<Inspect>, String) {
     let paths: Vec<String> = images.iter().map(|p| tool_path(work, p)).collect();
     exec_ok(&format!(
         "bash validation/inspect-image.sh {}",

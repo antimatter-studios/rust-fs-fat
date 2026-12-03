@@ -200,6 +200,13 @@ fn fat32_has_fsinfo_a_backup_boot_sector_and_a_root_cluster() {
     assert_eq!(u16::from_le_bytes([boot[48], boot[49]]), 1);
     assert_eq!(u16::from_le_bytes([boot[50], boot[51]]), 6);
     assert_eq!(u32::from_le_bytes(boot[44..48].try_into().unwrap()), 2);
+    let cluster_bytes = layout.cluster_bytes();
+    let guard =
+        u64::from(layout.first_data_sector) * u64::from(layout.bytes_per_sector) + cluster_bytes;
+    assert!(
+        disk.all(guard, cluster_bytes, 0xEE),
+        "free cluster after the root"
+    );
     let volume = Volume::open(disk).unwrap();
     assert_eq!(volume.boot().root_cluster, 2);
     let mut root = vec![0u8; volume.boot().cluster_size() as usize];

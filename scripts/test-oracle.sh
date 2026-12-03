@@ -20,10 +20,14 @@ export FAT_VALIDATION_DIR="$scratch/fixtures"
 "$vm" exec "cd /repo && bash validation/generate.sh '/share/${scratch##*/}/fixtures'"
 
 # Keep the records CI already collects when it tears down the guest.
-records="$share/fat-validation"
-[ ! -L "$records" ]
-mkdir -p -- "$records"
-cp --remove-destination --target-directory="$records" -- \
-    "$FAT_VALIDATION_DIR"/*.fsck "$FAT_VALIDATION_DIR"/*.manifest \
-    "$FAT_VALIDATION_DIR"/*.recipe "$FAT_VALIDATION_DIR"/tools.txt
+records_root="$share/fat-validation"
+[ ! -L "$records_root" ]
+mkdir -p -- "$records_root"
+records="$(mktemp -d "$records_root/run.XXXXXX")"
+for source in "$FAT_VALIDATION_DIR"/*.fsck "$FAT_VALIDATION_DIR"/*.manifest \
+    "$FAT_VALIDATION_DIR"/*.recipe "$FAT_VALIDATION_DIR"/tools.txt; do
+    name="${source##*/}"
+    cp "$source" "$records/.$name.partial"
+    mv -f "$records/.$name.partial" "$records/$name"
+done
 cargo test --locked --features cli,oracle "$@"
