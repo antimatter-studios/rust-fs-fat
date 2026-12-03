@@ -19,8 +19,8 @@
 
 mod common;
 mod oracle;
-mod support;
 
+use common::files::copy_image;
 use oracle::scenario::{kind_name, mount, options, pattern, scenario, view, View, MIB};
 
 use fs_fat32::mkfs::format_path;
@@ -116,31 +116,37 @@ fn agree(name: &str, view: &View, inspect: &Inspect, tools: &str) {
     }
 }
 
-fn run_scenario(tag: &str, kind: FatKind) -> Vec<(String, PathBuf)> {
+fn run_scenario(tag: &str, kind: FatKind, mut checkpoint: impl FnMut(&str, &Path)) -> PathBuf {
     let dir = work_dir(WORK);
     let (opts, _) = options(kind);
     let path = dir.join(format!("{tag}-{}-live.img", kind_name(kind)));
     let _ = std::fs::remove_file(&path);
     format_path(&path, &opts).unwrap();
-    let mut snapshots = Vec::new();
     // The freshly formatted volume is the first thing checked.
-    let first = dir.join(format!("{tag}-{}-00-formatted.img", kind_name(kind)));
-    std::fs::copy(&path, &first).unwrap();
-    snapshots.push(("formatted".to_string(), first));
-    for (index, step) in scenario().iter().enumerate() {
+    checkpoint("formatted", &path);
+    for step in scenario() {
         let mut volume = mount(&path, 0);
         (step.run)(&mut volume);
         volume.unmount().unwrap();
-        let snapshot = dir.join(format!(
-            "{}-{:02}-{}.img",
-            kind_name(kind),
-            index + 1,
-            step.name
-        ));
-        std::fs::copy(&path, &snapshot).unwrap();
-        snapshots.push((step.name.to_string(), snapshot));
+        checkpoint(step.name, &path);
     }
-    snapshots
+    path
+}
+
+fn check_scenario(kind: FatKind) {
+    let tag = kind_name(kind);
+    let dir = work_dir(WORK);
+    let mut snapshots = Vec::new();
+    let live = run_scenario("ops", kind, |name, path| {
+        let snapshot = dir.join(format!("{tag}-{:02}-{name}.img", snapshots.len()));
+        copy_image(path, &snapshot);
+        snapshots.push((name.to_owned(), snapshot));
+    });
+    check_all(tag, &snapshots);
+    for (_, path) in snapshots {
+        std::fs::remove_file(path).unwrap();
+    }
+    std::fs::remove_file(live).unwrap();
 }
 
 fn check_all(label: &str, items: &[(String, PathBuf)]) {
@@ -159,17 +165,17 @@ fn check_all(label: &str, items: &[(String, PathBuf)]) {
 
 #[test]
 fn fat12_after_every_operation() {
-    check_all("fat12", &run_scenario("ops", FatKind::Fat12));
+    check_scenario(FatKind::Fat12);
 }
 
 #[test]
 fn fat16_after_every_operation() {
-    check_all("fat16", &run_scenario("ops", FatKind::Fat16));
+    check_scenario(FatKind::Fat16);
 }
 
 #[test]
 fn fat32_after_every_operation() {
-    check_all("fat32", &run_scenario("ops", FatKind::Fat32));
+    check_scenario(FatKind::Fat32);
 }
 
 #[test]
@@ -300,10 +306,10 @@ fn volumes_the_kernel_filled_are_read_back_and_then_changed_by_the_driver() {
     for name in ["fat12", "fat16", "fat32"] {
         let source = common::image(name);
         let copy = dir.join(format!("kernel-{name}-original.img"));
-        std::fs::copy(&source, &copy).unwrap();
+        copy_image(&source, &copy);
         before.push((format!("{name} as the kernel left it"), copy.clone()));
         let changed = dir.join(format!("kernel-{name}-changed.img"));
-        std::fs::copy(&source, &changed).unwrap();
+        copy_image(&source, &changed);
         let mut volume = mount(&changed, 0);
         // Every kernel-written directory is walked by the driver first.
         let listing = view(&copy, 0);
@@ -430,7 +436,7 @@ fn the_oracles_do_reject_damage_to_a_volume_the_driver_wrote() {
     let mut items = vec![("good".to_string(), good.clone())];
     for (index, (what, damage)) in recipes.iter().enumerate() {
         let path = dir.join(format!("damage-{index}.img"));
-        std::fs::copy(&good, &path).unwrap();
+        copy_image(&good, &path);
         damage(&path);
         items.push((what.to_string(), path));
     }
@@ -455,10 +461,7 @@ fn the_kernel_writes_into_driver_volumes_and_the_driver_keeps_writing() {
     let mut items = Vec::new();
     let mut after_driver = Vec::new();
     for kind in [FatKind::Fat12, FatKind::Fat16, FatKind::Fat32] {
-        let snapshots = run_scenario("touch", kind);
-        let (_, last) = snapshots.last().unwrap();
-        let touched = work_dir(WORK).join(format!("{}-kernel-touched.img", kind_name(kind)));
-        std::fs::copy(last, &touched).unwrap();
+        let touched = run_scenario("touch", kind, |_, _| {});
         oracle::exec_ok(&format!(
             "bash validation/kernel-touch.sh '{}'",
             oracle::tool_path(WORK, &touched)
@@ -469,7 +472,7 @@ fn the_kernel_writes_into_driver_volumes_and_the_driver_keeps_writing() {
         ));
         // The driver changes what the kernel left: its names, its directory.
         let again = work_dir(WORK).join(format!("{}-kernel-then-driver.img", kind_name(kind)));
-        std::fs::copy(&touched, &again).unwrap();
+        copy_image(&touched, &again);
         let mut volume = mount(&again, 0);
         let listing = volume.read_dir("").unwrap();
         assert!(

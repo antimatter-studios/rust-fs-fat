@@ -18,7 +18,7 @@ mod process;
 #[path = "common/files.rs"]
 mod files;
 
-use files::{copy_of, patch_at, same_file};
+use files::{copy_of, patch_at, same_file, write_sparse};
 use process::{fs, lines, ok, run};
 
 fn root() -> PathBuf {
@@ -39,13 +39,19 @@ fn sample(name: &str, dir: &Path) -> PathBuf {
     let compressed = root().join(format!("sample-{name}.img.gz"));
     let path = dir.join(format!("{name}.img"));
     let file = std::fs::File::create(&path).unwrap();
-    let status = Command::new("gzip")
+    let mut gzip = Command::new("gzip")
         .arg("-dc")
         .arg(&compressed)
-        .stdout(file)
-        .status()
+        .stdout(std::process::Stdio::piped())
+        .spawn()
         .unwrap_or_else(|e| panic!("gzip is needed to unpack {}: {e}", compressed.display()));
-    assert!(status.success(), "gzip -dc {}", compressed.display());
+    let result = write_sparse(gzip.stdout.take().unwrap(), file);
+    assert!(
+        gzip.wait().unwrap().success(),
+        "gzip -dc {}",
+        compressed.display()
+    );
+    result.unwrap();
     let digests = std::fs::read_to_string(root().join("samples.sha256")).unwrap();
     let want = digests
         .lines()

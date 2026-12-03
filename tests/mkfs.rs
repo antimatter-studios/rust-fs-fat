@@ -23,7 +23,7 @@ fn options(kind: Option<FatKind>) -> FormatOptions {
 }
 
 fn formatted(bytes: u64, options: &FormatOptions) -> (Disk, fs_fat32::mkfs::Layout) {
-    let disk = Disk::filled(bytes, 0xEE);
+    let disk = Disk::dirty_format_metadata(bytes, options, 0xEE);
     let layout = format(&disk, options).unwrap();
     (disk, layout)
 }
@@ -214,7 +214,8 @@ fn only_metadata_is_written_and_the_data_area_is_left_alone() {
         (FatKind::Fat16, 20 * MIB),
         (FatKind::Fat32, 40 * MIB),
     ] {
-        let (disk, layout) = formatted(bytes, &options(Some(kind)));
+        let disk = Disk::filled(bytes, 0xEE);
+        let layout = format(&disk, &options(Some(kind))).unwrap();
         let data = u64::from(layout.first_data_sector) * 512;
         let root_skip = if kind == FatKind::Fat32 {
             layout.cluster_bytes()

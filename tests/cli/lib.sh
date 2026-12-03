@@ -56,10 +56,24 @@ trap 'rm -rf "$SANDBOX"' EXIT HUP INT TERM
 # each uncompressed volume, so a stale or altered file fails here.
 sample_image() {
     local kind="$1" image="$SANDBOX/sample-$1.img" want
-    gzip -dc "$REPO/tests/cli/sample-$kind.img.gz" >"$image" || {
+    if ! python3 - "$REPO/tests/cli/sample-$kind.img.gz" "$image" <<'PYTHON'
+import gzip
+import sys
+
+with gzip.open(sys.argv[1], "rb") as source, open(sys.argv[2], "wb") as image:
+    while chunk := source.read(1024 * 1024):
+        for offset in range(0, len(chunk), 4096):
+            block = chunk[offset:offset + 4096]
+            if block.count(0) == len(block):
+                image.seek(len(block), 1)
+            else:
+                image.write(block)
+    image.truncate()
+PYTHON
+    then
         echo "FAIL  $NAME: cannot decompress tests/cli/sample-$kind.img.gz" >&2
         exit 1
-    }
+    fi
     want="$(awk -v n="sample-$kind.img" '$2 == n { print $1 }' "$REPO/tests/cli/samples.sha256")"
     [ "$(sha256_of "$image")" = "$want" ] || {
         echo "FAIL  $NAME: tests/cli/sample-$kind.img.gz is not the volume samples.sha256 names" >&2

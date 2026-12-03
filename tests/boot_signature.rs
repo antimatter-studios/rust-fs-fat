@@ -225,12 +225,12 @@ fn the_formatter_always_writes_the_signature_where_it_belongs() {
         // Start from zeros so a missing write would show, and again from
         // ones so one that wrote the wrong thing would.
         for fill in [0x00u8, 0xEE] {
-            let disk = Disk::filled(bytes, fill);
             let options = FormatOptions {
                 kind: Some(kind),
                 bytes_per_sector: sector,
                 ..FormatOptions::default()
             };
+            let disk = Disk::dirty_format_metadata(bytes, &options, fill);
             let layout = format(&disk, &options).unwrap();
             let at = |sector_number: usize| {
                 disk.read(sector_number as u64 * u64::from(sector), sector as usize)

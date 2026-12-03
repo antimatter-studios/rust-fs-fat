@@ -41,7 +41,7 @@ refuse() {
 
 command -v jq >/dev/null 2>&1 ||
     refuse "jq is not on PATH; the suite reads every JSON report with it. Install it: \`brew install jq\`, or \`apt-get install jq\`."
-command -v gzip >/dev/null 2>&1 || refuse "gzip is not on PATH; the sample volumes are gzipped"
+command -v python3 >/dev/null 2>&1 || refuse "python3 is not on PATH; it unpacks the sparse sample volumes"
 
 entry="$(command -v rust-fs-fat 2>/dev/null || true)"
 [ -n "$entry" ] || refuse "rust-fs-fat is not on PATH: $INSTALL."

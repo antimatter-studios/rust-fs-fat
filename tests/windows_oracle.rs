@@ -19,7 +19,7 @@ mod oracle;
 #[path = "common/files.rs"]
 mod files;
 
-use files::{patch_at, read_at};
+use files::{copy_image, patch_at, read_at};
 use fs_fat32::mkfs::format_path;
 use fs_fat32::timestamp::FatTimestamp;
 use fs_fat32::FatKind;
@@ -139,7 +139,7 @@ fn make_disk(path: &Path, kind: FatKind) {
 /// The disk as a fixed VHD: the raw image followed by the 512-byte footer.
 /// The image is copied file to file, never held in memory.
 fn write_vhd(image: &Path, vhd: &Path) {
-    let size = std::fs::copy(image, vhd).unwrap();
+    let size = copy_image(image, vhd);
     let sectors = size / 512;
     // CHS geometry as the VHD specification computes it.
     let total = sectors.min(65535 * 16 * 255);
@@ -366,14 +366,16 @@ fn windows_chkdsk_accepts_volumes_the_driver_wrote() {
             .filter(|(_, k, _)| *k == kind)
             .map(|(_, _, vhd)| {
                 let copy = vhd.with_extension("check.img");
-                let len = std::fs::copy(vhd, &copy).unwrap();
+                let len = copy_image(vhd, &copy);
                 std::fs::OpenOptions::new()
                     .write(true)
                     .open(&copy)
                     .unwrap()
                     .set_len(len - 512)
                     .unwrap();
-                view(&copy, OFFSET)
+                let ours = view(&copy, OFFSET);
+                std::fs::remove_file(copy).unwrap();
+                ours
             })
             .collect();
         let start = items.len() - views.len();
@@ -386,6 +388,7 @@ fn windows_chkdsk_accepts_volumes_the_driver_wrote() {
                 record.entries.len()
             );
             agree(&name, kind, &ours, &record);
+            std::fs::remove_file(vhd).unwrap();
         }
     }
     let version = ssh("powershell -NoProfile -Command \"[Environment]::OSVersion.VersionString\"");
@@ -429,7 +432,7 @@ fn windows_chkdsk_does_reject_damage_to_a_volume_the_driver_wrote() {
     ];
     for (what, damage) in damages {
         let path = dir.join("damage-case.img");
-        std::fs::copy(&image, &path).unwrap();
+        copy_image(&image, &path);
         damage(&path);
 
         let vhd = dir.join("damage-case.vhd");

@@ -158,7 +158,7 @@ jobs:
         run: ../fs-linux-test-harness/scripts/vm.sh up
       # The driver, then fs.fat as a process, on the same oracle images.
       - name: Test against the oracles
-        run: ../fs-linux-test-harness/scripts/vm.sh session cargo test --locked --features cli,oracle
+        run: ../fs-linux-test-harness/scripts/vm.sh session bash scripts/test-oracle.sh
       - name: Destroy the oracle guest
         if: always() && steps.guest.outcome != 'skipped'
         run: ../fs-linux-test-harness/scripts/vm.sh destroy

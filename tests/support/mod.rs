@@ -5,6 +5,9 @@
 
 pub mod check;
 
+#[path = "../common/files.rs"]
+mod files;
+
 use fs_core::test_support::{FileVolume, CHUNK};
 use fs_core::{BlockDevice, BlockRead, Error as CoreError, FileDevice, Result as CoreResult};
 use fs_fat32::FatKind;
@@ -61,6 +64,28 @@ impl Disk {
         disk
     }
 
+    /// Dirties all the regions a zero-offset format is expected to initialise.
+    /// The rest of the volume starts sparse unless a test inspects it too.
+    pub fn dirty_format_metadata(
+        len: u64,
+        options: &fs_fat32::mkfs::FormatOptions,
+        byte: u8,
+    ) -> Self {
+        assert_eq!(options.offset, 0);
+        let layout = fs_fat32::mkfs::plan(len, options).unwrap();
+        let data = u64::from(layout.first_data_sector) * u64::from(layout.bytes_per_sector);
+        let root = if layout.kind == FatKind::Fat32 {
+            layout.cluster_bytes()
+        } else {
+            0
+        };
+        let disk = Self::zeroed(len);
+        if byte != 0 {
+            disk.fill(0, data + root, byte);
+        }
+        disk
+    }
+
     fn from_volume(volume: FileVolume) -> Self {
         let device = FileDevice::open_rw(volume.path())
             .unwrap_or_else(|e| panic!("open {}: {e}", volume.path().display()));
@@ -105,7 +130,7 @@ impl Disk {
     /// An independent copy on disk with fresh counters: the volume as it is
     /// now, to compare with later or to damage on its own.
     pub fn snapshot(&self) -> Disk {
-        Self::from_volume(self.0.volume.snapshot())
+        Self::from_volume(files::copy_of(self.path()))
     }
 
     /// A new volume holding the `len` bytes of this one from `offset`,
