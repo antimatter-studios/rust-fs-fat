@@ -48,7 +48,7 @@ mnt="$work/mnt"
 mkdir "$mnt"
 cleanup() {
     cd /
-    if mountpoint -q "$mnt"; then umount "$mnt" || true; fi
+    if mountpoint -q "$mnt"; then umount "$mnt" || return 1; fi
     rm -rf "${work:?}"
 }
 trap cleanup EXIT
@@ -115,7 +115,6 @@ populate() { # CLUSTER_BYTES ROOT_FILLER_COUNT
         printf 'filler %04d\n' "$i" >"$(printf 'filler file with a long name %04d.txt' "$i")"
     done
     cd "$work"
-    sync
 }
 
 # Oracle output for the image at $1, named $2 in $out. Mounts it read-only
@@ -150,7 +149,7 @@ fsck_record() { # IMG NAME
     { printf 'exit=%s\n' "$rc"; fsck_excerpt "$work/fsck.log"; } >"$out/$2.fsck"
 }
 
-publish() { cp --sparse=always "$1" "$out/$2.img"; }
+publish() { cp --reflink=auto --sparse=always "$1" "$out/$2.img"; }
 
 # Partition a formatter-built volume at the conventional 1 MiB boundary.
 # The MBR and filesystem are disposable oracle inputs; only the recipe is
@@ -161,7 +160,7 @@ partition() { # NAME PARTITION_TYPE
     target="$out/$name-partitioned.img"
     local sectors=$(( $(stat -c %s "$source") / 512 ))
     truncate -s $((1024 * 1024 + sectors * 512)) "$target"
-    dd if="$source" of="$target" bs=512 seek=2048 conv=notrunc status=none
+    dd if="$source" of="$target" bs=4096 seek=256 conv=notrunc,sparse status=none
     python3 - "$target" "$sectors" "$type" <<'PY'
 import sys
 path, sectors = sys.argv[1], int(sys.argv[2])
@@ -210,7 +209,7 @@ build() { # NAME KIND MKFS_FLAGS SIZE_KIB CLUSTER_BYTES FILLER
 damage() { # NAME KIND RECIPE
     local name="$1" kind="$2" recipe="$3" base="$work/$1.img" tag="$1-$3" p first
     local img="$work/$tag.img"
-    cp --sparse=always "$base" "$img"
+    cp --reflink=auto --sparse=always "$base" "$img"
     : >"$out/$tag.recipe"
     case "$recipe" in
     deleted)

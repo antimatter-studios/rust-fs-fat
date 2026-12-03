@@ -1,8 +1,7 @@
 //! What the oracle-backed tests share: the images `validation/generate.sh`
 //! builds with mkfs.fat, the kernel's vfat driver and mtools, and the records
-//! the independent tools left beside them. Each test binary that includes
-//! this builds the images itself in the Linux test VM, and FAILS, never skips,
-//! when it cannot.
+//! the independent tools left beside them. The oracle runner supplies one
+//! fixture set. A test binary run on its own builds a private set in the VM.
 #![cfg(feature = "oracle")]
 #![allow(dead_code)]
 
@@ -23,25 +22,32 @@ pub fn fixtures() -> &'static Path {
             return PathBuf::from(dir);
         }
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let (out, status) = if in_guest() {
-            let out = PathBuf::from("/share/fat-validation");
-            let status = Command::new("bash")
+        let share = if in_guest() {
+            PathBuf::from("/share")
+        } else {
+            root.join(".vm-share")
+        };
+        let run = files::create_run_dir(&share.join("fat-validation"));
+        let out = run.join("fixtures");
+        let status = if in_guest() {
+            Command::new("bash")
                 .arg(root.join("validation/generate.sh"))
                 .arg(&out)
-                .status();
-            (out, status)
+                .status()
         } else {
             let vm = std::env::var("FLTH_VM")
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| root.join("../fs-linux-test-harness/scripts/vm.sh"));
-            let status = Command::new(&vm)
+            let run = run.file_name().unwrap().to_str().unwrap();
+            Command::new(&vm)
                 .current_dir(&root)
                 .args([
                     "exec",
-                    "bash /repo/validation/generate.sh /share/fat-validation",
+                    &format!(
+                        "bash /repo/validation/generate.sh /share/fat-validation/{run}/fixtures"
+                    ),
                 ])
-                .status();
-            (root.join(".vm-share/fat-validation"), status)
+                .status()
         };
         match status {
             Ok(status) if status.success() => out,

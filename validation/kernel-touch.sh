@@ -10,20 +10,22 @@
 # The Rust test then reads the result with the driver and checks it with
 # fsck.fat (inspect-image.sh).
 set -euo pipefail
+# shellcheck source=validation/stage-image.sh
+source "$(dirname "${BASH_SOURCE[0]}")/stage-image.sh"
 
 work="$(mktemp -d /var/tmp/fattouch.XXXXXX)"
 mnt="$work/mnt"
 mkdir "$mnt"
 cleanup() {
     cd /
-    if mountpoint -q "$mnt"; then umount "$mnt" || true; fi
+    if mountpoint -q "$mnt"; then umount "$mnt" || return 1; fi
     rm -rf "${work:?}"
 }
 trap cleanup EXIT
 
 for img in "$@"; do
     local_img="$work/image"
-    cp --sparse=always "$img" "$local_img"
+    stage_image "$img" "$local_img"
     mount -o loop,iocharset=utf8,shortname=winnt "$local_img" "$mnt"
     (
         cd "$mnt"
@@ -40,8 +42,7 @@ for img in "$@"; do
         # the kernel then says so, which is the behaviour being exercised.
         for i in $(seq 1 20); do printf '%s\n' "$i" >"kernel batch file with a long name $i.txt" || true; done
     )
-    sync
     umount "$mnt"
-    cp --sparse=always "$local_img" "$img"
-    rm -f "$local_img"
+    cp --reflink=auto --sparse=always "$local_img" "$img"
+    rm -f -- "$local_img"
 done

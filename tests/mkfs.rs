@@ -23,7 +23,7 @@ fn options(kind: Option<FatKind>) -> FormatOptions {
 }
 
 fn formatted(bytes: u64, options: &FormatOptions) -> (Disk, fs_fat32::mkfs::Layout) {
-    let disk = Disk::filled(bytes, 0xEE);
+    let disk = Disk::dirty_format_metadata(bytes, options, 0xEE);
     let layout = format(&disk, options).unwrap();
     (disk, layout)
 }
@@ -200,6 +200,13 @@ fn fat32_has_fsinfo_a_backup_boot_sector_and_a_root_cluster() {
     assert_eq!(u16::from_le_bytes([boot[48], boot[49]]), 1);
     assert_eq!(u16::from_le_bytes([boot[50], boot[51]]), 6);
     assert_eq!(u32::from_le_bytes(boot[44..48].try_into().unwrap()), 2);
+    let cluster_bytes = layout.cluster_bytes();
+    let guard =
+        u64::from(layout.first_data_sector) * u64::from(layout.bytes_per_sector) + cluster_bytes;
+    assert!(
+        disk.all(guard, cluster_bytes, 0xEE),
+        "free cluster after the root"
+    );
     let volume = Volume::open(disk).unwrap();
     assert_eq!(volume.boot().root_cluster, 2);
     let mut root = vec![0u8; volume.boot().cluster_size() as usize];
@@ -214,7 +221,8 @@ fn only_metadata_is_written_and_the_data_area_is_left_alone() {
         (FatKind::Fat16, 20 * MIB),
         (FatKind::Fat32, 40 * MIB),
     ] {
-        let (disk, layout) = formatted(bytes, &options(Some(kind)));
+        let disk = Disk::filled(bytes, 0xEE);
+        let layout = format(&disk, &options(Some(kind))).unwrap();
         let data = u64::from(layout.first_data_sector) * 512;
         let root_skip = if kind == FatKind::Fat32 {
             layout.cluster_bytes()

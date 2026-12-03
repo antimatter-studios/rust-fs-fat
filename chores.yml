@@ -24,7 +24,7 @@ tasks:
     # then detaches when cargo ends, however it ends, leaving the guest up.
     cmds:
       - ../fs-linux-test-harness/scripts/vm.sh up
-      - ../fs-linux-test-harness/scripts/vm.sh session cargo test --locked --features cli,oracle
+      - ../fs-linux-test-harness/scripts/vm.sh session bash scripts/test-oracle.sh
 
   test:windows:
     desc: "Windows' own chkdsk and file listing over volumes the driver wrote, in the Windows test VM of fs-windows-test-harness (not run in CI)"

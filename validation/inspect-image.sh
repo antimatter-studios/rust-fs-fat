@@ -23,6 +23,8 @@
 # committed but this recipe.
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/fsck-output.sh" || exit 1
+# shellcheck source=validation/stage-image.sh
+source "$(dirname "${BASH_SOURCE[0]}")/stage-image.sh" || exit 1
 
 [ "$#" -gt 0 ] || { echo "usage: inspect-image.sh IMG..." >&2; exit 2; }
 work="$(mktemp -d /var/tmp/fatinspect.XXXXXX)"
@@ -30,7 +32,7 @@ mnt="$work/mnt"
 mkdir "$mnt"
 cleanup() {
     cd /
-    if mountpoint -q "$mnt"; then umount "$mnt" || true; fi
+    if mountpoint -q "$mnt"; then umount "$mnt" || return 1; fi
     rm -rf "${work:?}"
 }
 trap cleanup EXIT
@@ -48,6 +50,8 @@ manifest_kernel() {
 }
 
 for img in "$@"; do
+    local_img="$work/image"
+    stage_image "$img" "$local_img" || exit 1
     out="$img.inspect"
     : >"$out"
     rc=0
@@ -55,12 +59,10 @@ for img in "$@"; do
     printf 'fsck_exit\t%s\n' "$rc" >>"$out"
     fsck_excerpt "$work/fsck.log" | sed 's/^/fsck_output\t/' >>"$out"
 
-    local_img="$work/image"
-    cp --sparse=always "$img" "$local_img"
     if mount -o ro,loop,iocharset=utf8,tz=UTC,shortname=winnt "$local_img" "$mnt" 2>"$work/mount.err"; then
         printf 'kernel_mount\tok\n' >>"$out"
         manifest_kernel "$mnt" >>"$out"
-        umount "$mnt"
+        umount "$mnt" || exit 1
     else
         printf 'kernel_mount\tfailed\n' >>"$out"
         sed 's/^/mount_error\t/' "$work/mount.err" >>"$out"
@@ -84,7 +86,7 @@ for img in "$@"; do
     rc=0
     mdir -i "$local_img" :: >"$work/mdir.txt" 2>&1 || rc=$?
     printf 'mdir_exit\t%s\n' "$rc" >>"$out"
-    rm -f "$local_img"
+    rm -f -- "$local_img"
 done
 
 {

@@ -66,6 +66,10 @@ rust-fs-core = { version = "=0.5.1", features = ["layers", "test-support"] }
 [patch.crates-io]
 rust-fs-core = { git = "https://github.com/antimatter-studios/rust-fs-core", rev = "b81193d2ea2691f18f01ddec697466332493d03f" }
 
+# Clone test images on filesystems that support FICLONE.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "=0.2.191"
+
 [features]
 # The command-line tool and nothing else. The plumbing it shares -- dispatch,
 # --version, doctor, the output contract, man pages and completions -- is

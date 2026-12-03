@@ -19,6 +19,8 @@
 # rebuild them on every run.
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/fsck-output.sh" || exit 1
+# shellcheck source=validation/stage-image.sh
+source "$(dirname "${BASH_SOURCE[0]}")/stage-image.sh" || exit 1
 
 [ "$#" -gt 0 ] || { echo "usage: check-image.sh IMG..." >&2; exit 2; }
 work="$(mktemp -d /var/tmp/fatcheck.XXXXXX)"
@@ -26,7 +28,7 @@ mnt="$work/mnt"
 mkdir "$mnt"
 cleanup() {
     cd /
-    if mountpoint -q "$mnt"; then umount "$mnt" || true; fi
+    if mountpoint -q "$mnt"; then umount "$mnt" || return 1; fi
     rm -rf "${work:?}"
 }
 trap cleanup EXIT
@@ -37,6 +39,8 @@ trap cleanup EXIT
 } >"$(dirname "$1")/tools.txt"
 
 for img in "$@"; do
+    local_img="$work/image"
+    stage_image "$img" "$local_img" || exit 1
     out="$img.check"
     : >"$out"
     rc=0
@@ -46,17 +50,15 @@ for img in "$@"; do
     # An image cannot be fsck'd and mounted at once if the check holds it, so
     # the mount comes second. `loop` needs the image on the guest's own disk
     # for O_DIRECT-free access, so it is copied there.
-    local_img="$work/image"
-    cp --sparse=always "$img" "$local_img"
     if mount -o ro,loop,iocharset=utf8 "$local_img" "$mnt" 2>"$work/mount.err"; then
         printf 'mount\tok\n' >>"$out"
         printf 'statfs\t%s\n' "$(stat -f -c '%S %b %f %T' "$mnt")" >>"$out"
         printf 'entries\t%s\n' "$(ls -A "$mnt" | wc -l)" >>"$out"
-        umount "$mnt"
+        umount "$mnt" || exit 1
     else
         printf 'mount\tfailed\n' >>"$out"
         sed 's/^/mount_error\t/' "$work/mount.err" >>"$out"
     fi
     printf 'label\t%s\n' "$(fatlabel "$img" 2>&1 | head -1)" >>"$out"
-    rm -f "$local_img"
+    rm -f -- "$local_img"
 done

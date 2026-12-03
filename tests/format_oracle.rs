@@ -10,6 +10,9 @@
 
 mod oracle;
 
+#[path = "common/files.rs"]
+mod files;
+
 use fs_fat32::mkfs::{format_path, plan, FormatOptions, Layout};
 use fs_fat32::FatKind;
 use std::path::PathBuf;
@@ -166,7 +169,7 @@ fn fsck_and_the_kernel_accept_every_formatted_image() {
         images.push(path);
         layouts.push(layout);
     }
-    let (checks, tools) = oracle::check_images(WORK, &images);
+    let (checks, tools) = oracle::check_images(&dir, &images);
     eprintln!("tools:\n{tools}");
     for ((case, layout), check) in cases.iter().zip(&layouts).zip(&checks) {
         let name = &case.name;
