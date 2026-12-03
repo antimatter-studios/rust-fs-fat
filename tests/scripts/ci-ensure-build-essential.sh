@@ -34,6 +34,15 @@ for filename, expected_jobs in affected.items():
         expected.append(f"run: bash {helper}")
         if len(toolchain) != 1 or toolchain[0].strip().split() != " ".join(expected).split():
             errors.append(f"{filename}:{job}: expected C toolchain step to call {helper} on Linux")
+        if job == "cli":
+            stock = [step for step in steps if step.startswith("name: Stock runner tools")]
+            guarded = """name: Stock runner tools run: |
+                if ! command -v jq >/dev/null || ! command -v python3 >/dev/null; then
+                sudo apt-get update -qq
+                sudo apt-get install -y -qq jq python3
+                fi"""
+            if len(stock) != 1 or stock[0].split() != guarded.split():
+                errors.append(f"{filename}:{job}: apt must run only when jq or python3 is missing")
 
 if errors:
     sys.exit("\n".join(errors))
