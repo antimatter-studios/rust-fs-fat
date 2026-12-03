@@ -223,8 +223,10 @@ jobs:
           toolchain: 1.95.0
       - name: Stock runner tools
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq jq python3
+          if ! command -v jq >/dev/null || ! command -v python3 >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq jq python3
+          fi
       - name: Check C toolchain setup
         working-directory: rust-fs-fat
         run: bash tests/scripts/ci-ensure-build-essential.sh

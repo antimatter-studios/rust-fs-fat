@@ -46,10 +46,19 @@ export PATH="$work:$PATH" CALLS="$work/calls"
 cat >"$work/dpkg-query" <<'STUB'
 #!/usr/bin/env bash
 set -eu
-[[ "$*" == '-W -f=${db:Status-Status} build-essential' ]]
-printf '%s\n' dpkg-query >>"$CALLS"
-printf '%s' "$PACKAGE_STATUS"
-exit "${QUERY_RESULT:-0}"
+[[ "$#" == 3 && "$1" == -W && "$2" == '-f=${db:Status-Status}' ]] || exit 99
+echo "query $3" >>"$CALLS"
+case "$3" in
+    build-essential)
+        printf '%s' "$PACKAGE_STATUS"
+        exit "${QUERY_RESULT:-0}"
+        ;;
+    gcc|g++|make|libc6-dev)
+        [[ "${TOOLCHAIN_PARTS:-}" == installed && "$3" != "${MISSING_PART:-}" ]] || exit 1
+        printf installed
+        ;;
+    *) exit 99 ;;
+esac
 STUB
 cat >"$work/sudo" <<'STUB'
 #!/usr/bin/env bash
@@ -69,21 +78,29 @@ run() {
 }
 
 run RUNNER_ENVIRONMENT=github-hosted
-[[ "$(cat "$CALLS")" == dpkg-query ]]
+[[ "$(cat "$CALLS")" == "query build-essential" ]]
+run RUNNER_ENVIRONMENT=github-hosted PACKAGE_STATUS= QUERY_RESULT=1 TOOLCHAIN_PARTS=installed
+[[ "$(cat "$CALLS")" == $'query build-essential\nquery gcc\nquery g++\nquery make\nquery libc6-dev' ]] || {
+    echo 'FAIL: a complete hosted toolchain without the metapackage should not run apt' >&2
+    cat "$CALLS" >&2
+    exit 1
+}
+run PACKAGE_STATUS= QUERY_RESULT=1 TOOLCHAIN_PARTS=installed MISSING_PART=libc6-dev
+[[ "$(cat "$CALLS")" == $'query build-essential\nquery gcc\nquery g++\nquery make\nquery libc6-dev\napt-get update\napt-get install -y build-essential' ]]
 run RUNNER_ENVIRONMENT=github-hosted PACKAGE_STATUS= QUERY_RESULT=1
-[[ "$(cat "$CALLS")" == $'dpkg-query\napt-get update\napt-get install -y build-essential' ]]
+[[ "$(cat "$CALLS")" == $'query build-essential\nquery gcc\napt-get update\napt-get install -y build-essential' ]]
 run
-[[ "$(cat "$CALLS")" == dpkg-query ]]
+[[ "$(cat "$CALLS")" == "query build-essential" ]]
 run PACKAGE_STATUS= QUERY_RESULT=1
-[[ "$(cat "$CALLS")" == $'dpkg-query\napt-get update\napt-get install -y build-essential' ]]
+[[ "$(cat "$CALLS")" == $'query build-essential\nquery gcc\napt-get update\napt-get install -y build-essential' ]]
 run PACKAGE_STATUS=unpacked
-[[ "$(cat "$CALLS")" == $'dpkg-query\napt-get update\napt-get install -y build-essential' ]]
+[[ "$(cat "$CALLS")" == $'query build-essential\nquery gcc\napt-get update\napt-get install -y build-essential' ]]
 
 status=0
 run PACKAGE_STATUS=unpacked UPDATE_RESULT=42 || status=$?
-[[ "$status" == 42 && "$(cat "$CALLS")" == $'dpkg-query\napt-get update' ]]
+[[ "$status" == 42 && "$(cat "$CALLS")" == $'query build-essential\nquery gcc\napt-get update' ]]
 status=0
 run PACKAGE_STATUS=unpacked INSTALL_RESULT=43 || status=$?
 [[ "$status" == 43 ]]
 
-echo "ci-ensure-build-essential: 5 workflow steps and 7 helper cases passed"
+echo "ci-ensure-build-essential: 5 workflow steps and 9 helper cases passed"
