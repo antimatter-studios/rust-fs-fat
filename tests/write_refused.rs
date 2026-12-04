@@ -703,6 +703,43 @@ fn a_chain_another_copy_of_the_table_leads_into_is_not_changed() {
     }
 }
 
+/// What a file gives back is taken again in the same mount.
+#[test]
+fn clusters_that_were_freed_are_taken_again() {
+    for kind in KINDS {
+        let (disk, _) = sample(kind);
+        let mut volume = mount(&disk);
+        let fill = volume.create_file("/FILL").unwrap();
+        let free = u64::from(volume.free_clusters());
+        volume.truncate(&fill, free * 512).unwrap();
+        volume.truncate(&fill, 512).unwrap();
+        let more = volume.create_file("/MORE").unwrap();
+        volume.truncate(&more, (free - 1) * 512).unwrap();
+        assert_eq!(volume.free_clusters(), 0, "{kind:?}");
+        volume.unmount().unwrap();
+    }
+}
+
+/// Files made in this mount and then joined are used twice like any others.
+#[test]
+fn files_made_and_joined_in_one_mount_are_refused() {
+    for kind in KINDS {
+        let (disk, _) = image(kind);
+        let mut volume = mount(&disk);
+        for name in ["/ONE", "/TWO"] {
+            let file = volume.create_file(name).unwrap();
+            volume.write(&file, 0, &[1; 1500]).unwrap();
+        }
+        let one = volume.stat("/ONE").unwrap().first_cluster;
+        let two = volume.stat("/TWO").unwrap().first_cluster;
+        volume.write_fat_entry(one + 2, two + 1).unwrap();
+        for path in ["/ONE", "/TWO"] {
+            assert!(volume.unlink(path).is_err(), "{kind:?}: {path}");
+        }
+        volume.unmount().unwrap();
+    }
+}
+
 /// Two marks for the end of a chain say the same.
 #[test]
 fn another_mark_for_the_end_is_no_disagreement() {
