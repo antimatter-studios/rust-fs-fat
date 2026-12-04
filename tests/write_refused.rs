@@ -740,6 +740,21 @@ fn files_made_and_joined_in_one_mount_are_refused() {
     }
 }
 
+/// A file whose first cluster was freed on its own gives it back when removed.
+#[test]
+fn a_file_whose_first_cluster_was_freed_gives_it_back() {
+    for kind in KINDS {
+        let (disk, _) = sample(kind);
+        let mut volume = mount(&disk);
+        let kept = volume.stat("/KEPT").unwrap().first_cluster;
+        volume.write_fat_entry(kept, 0).unwrap();
+        volume.unlink("/KEPT").unwrap();
+        let free = volume.free_clusters();
+        volume.unmount().unwrap();
+        assert_eq!(mount(&disk).free_clusters(), free, "{kind:?}");
+    }
+}
+
 /// Two marks for the end of a chain say the same.
 #[test]
 fn another_mark_for_the_end_is_no_disagreement() {

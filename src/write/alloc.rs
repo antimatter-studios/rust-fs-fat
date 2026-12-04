@@ -649,6 +649,18 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         Ok(())
     }
 
+    /// Frees the whole `chain` of a file or folder that started at `first`. A
+    /// first cluster that is not in the chain (free or bad already) is no
+    /// longer used by it either.
+    pub(crate) fn free_file_chain(&mut self, first: u32, chain: &[u32]) -> Result<()> {
+        let end = self.volume.boot().cluster_count + 2;
+        if chain.first() != Some(&first) && (2..end).contains(&first) {
+            self.uses.remove(first);
+            self.free += self.count_available(&[first])?;
+        }
+        self.free_clusters_of(chain)
+    }
+
     /// Cuts a chain to its first `keep` clusters (at least one) and frees the
     /// rest, ending the kept part in every FAT copy before anything is freed.
     pub(crate) fn shrink_chain(&mut self, chain: &[u32], keep: usize) -> Result<()> {

@@ -536,7 +536,7 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         raw[18..20].copy_from_slice(&now.date.to_le_bytes());
         self.write_volume(entry_offset, &raw)?;
         if keep == 0 {
-            self.free_clusters_of(&chain)
+            self.free_file_chain(first, &chain)
         } else {
             self.shrink_chain(&chain, keep)
         }
@@ -590,7 +590,7 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             volume.unshared(&stream.clusters)?;
             volume.delete_entry(&mut stream, &entry)?;
             volume.slots.remove(&(stream.id.0, entry.slot as u32));
-            volume.free_clusters_of(&chain)
+            volume.free_file_chain(first, &chain)
         })
     }
 
@@ -617,7 +617,7 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             volume.delete_entry(&mut stream, &entry)?;
             volume.slots.remove(&(stream.id.0, entry.slot as u32));
             volume.slots.retain(|key, _| key.0 != first);
-            volume.free_clusters_of(&chain)
+            volume.free_file_chain(first, &chain)
         })
     }
 
