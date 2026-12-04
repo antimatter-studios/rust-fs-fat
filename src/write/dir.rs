@@ -211,7 +211,9 @@ impl<Device: BlockRead> Volume<Device> {
 
 impl<Device: BlockDevice> WriteVolume<Device> {
     /// Writes `data` at `offset` in the directory stream, in pieces that stay
-    /// inside one cluster each. The stream's copy is updated too.
+    /// inside one cluster each. The stream's copy is updated too. The piece
+    /// over the end marker, when there is one, goes last: until then nothing
+    /// after the marker shows, neither the other pieces nor old entries.
     pub(crate) fn write_dir_bytes(
         &mut self,
         stream: &mut DirStream,
@@ -226,15 +228,20 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             self.write_volume(base + offset as u64, data)?;
         } else {
             let size = self.cluster_bytes();
+            let marker = end_marker(&stream.bytes) * 32 / size;
+            let mut pieces = Vec::new();
             let mut done = 0;
             while done < data.len() {
                 let at = offset + done;
                 let within = at % size;
                 let piece = (size - within).min(data.len() - done);
-                let cluster = stream.clusters[at / size];
-                let device = self.volume.cluster_offset(cluster)? + within as u64;
-                self.write_volume(device, &data[done..done + piece])?;
+                let device = self.volume.cluster_offset(stream.clusters[at / size])?;
+                pieces.push((at / size == marker, device + within as u64, done, piece));
                 done += piece;
+            }
+            pieces.sort_by_key(|(last, ..)| *last);
+            for (_, device, from, length) in pieces {
+                self.write_volume(device, &data[from..from + length])?;
             }
         }
         stream.bytes[offset..offset + data.len()].copy_from_slice(data);

@@ -14,3 +14,4 @@
 - A copy of the table that cannot be read does not stop a volume from being opened for writing. At most three copies are compared with the first.
 - Opening or checking a volume whose folders share one long cluster chain no longer reads that chain once for each folder.
 - After `write_fat_entry`, what is refused and the free count follow the entries as they now are.
+- A new long name that crosses two clusters of a folder shows no old entries if the write stops halfway.
