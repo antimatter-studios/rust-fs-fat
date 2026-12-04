@@ -247,3 +247,48 @@ fn a_move_does_not_write_over_an_entry_that_is_not_dotdot() {
         });
     }
 }
+
+/// `/LONG` runs a, b, c and back to b.
+fn looped(kind: FatKind) -> (Disk, Layout, u32) {
+    let (disk, layout) = sample(kind);
+    let first = mount(&disk).stat("/LONG").unwrap().first_cluster;
+    layout.set_entry(&disk, first as usize + 2, first + 1);
+    (disk, layout, first)
+}
+
+#[test]
+fn a_loop_is_freed_once() {
+    for kind in KINDS {
+        for shorten in [false, true] {
+            let (disk, _, _) = looped(kind);
+            let mut volume = mount(&disk);
+            let free = volume.free_clusters();
+            if shorten {
+                let file = volume.open("/LONG").unwrap();
+                volume.truncate(&file, 0).unwrap();
+            } else {
+                volume.unlink("/LONG").unwrap();
+            }
+            let now = volume.free_clusters();
+            assert_eq!(now, free + 3, "{kind:?}, shorten {shorten}");
+            volume.unmount().unwrap();
+            assert_eq!(mount(&disk).free_clusters(), free + 3, "{kind:?}");
+        }
+    }
+}
+
+#[test]
+fn shortening_a_loop_keeps_the_clusters_the_file_still_has() {
+    for kind in KINDS {
+        let (disk, _, _) = looped(kind);
+        let mut volume = mount(&disk);
+        let file = volume.open("/LONG").unwrap();
+        volume.truncate(&file, 1000).unwrap();
+        volume.unmount().unwrap();
+        let mut volume = mount(&disk);
+        let file = volume.open("/LONG").unwrap();
+        let mut read = [0; 1000];
+        volume.read(&file, 0, &mut read).unwrap();
+        assert!(read == [6; 1000], "{kind:?}");
+    }
+}

@@ -178,6 +178,15 @@ impl<Device: BlockRead> Volume<Device> {
                 ));
             }
             if chain.len() as u64 >= u64::from(boot.cluster_count) {
+                // Each cluster once: they are freed, and counted, from this.
+                let mut seen = vec![0u8; boot.cluster_count as usize / 8 + 1];
+                let repeat = chain.iter().position(|cluster: &u32| {
+                    let (at, bit) = ((cluster - 2) as usize / 8, 1 << ((cluster - 2) % 8));
+                    let again = seen[at] & bit != 0;
+                    seen[at] |= bit;
+                    again
+                });
+                chain.truncate(repeat.unwrap_or(chain.len()));
                 return Ok((chain, Some(Error::Invalid("cluster chain loops"))));
             }
             chain.push(current);
@@ -199,8 +208,8 @@ impl<Device: BlockRead> Volume<Device> {
         }
     }
 
-    /// The chain as far as it can be followed, for removing a file whose
-    /// chain is damaged: what is sound is still freed.
+    /// The chain as far as it can be followed, each cluster once, for removing
+    /// a file whose chain is damaged: what is sound is still freed.
     pub(crate) fn chain_prefix(&self, first: u32) -> Result<Vec<u32>> {
         Ok(self.follow_chain(first)?.0)
     }
