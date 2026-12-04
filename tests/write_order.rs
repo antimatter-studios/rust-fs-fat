@@ -118,3 +118,40 @@ fn a_file_that_grows_or_shrinks_never_links_to_a_free_cluster() {
         volume.truncate(&file, 600)
     });
 }
+
+/// A long name over the end marker that crosses into the folder's next
+/// cluster, where old entries are left after the marker. They never show.
+#[test]
+fn a_long_name_across_clusters_never_shows_what_is_after_the_end_marker() {
+    let base = fat32();
+    let mut volume = WriteVolume::mount(base.clone()).unwrap();
+    volume.mkdir("/SUB").unwrap();
+    // Two clusters: the dots and 30 names, then all but 12 are removed.
+    for index in 0..30 {
+        volume.create_file(&format!("/SUB/F{index}")).unwrap();
+    }
+    let sub = volume.stat("/SUB").unwrap().first_cluster;
+    let chain = volume.chain_candidates(sub, 3).unwrap();
+    assert_eq!(chain.len(), 2);
+    let first = volume.cluster_offset(chain[0]).unwrap();
+    volume.unmount().unwrap();
+    // The end marker is in slot 14 of 16, and the old names after it are whole.
+    base.patch(first + 14 * 32, &[0]);
+    let mut cuts = 0;
+    for cut in 0..100 {
+        let disk = base.snapshot();
+        let mut volume = WriteVolume::mount(disk.clone()).unwrap();
+        disk.fail_writes_after(cut);
+        let name = "a name that takes more than three entries";
+        let done = volume.create_file(&format!("/SUB/{name}")).is_ok();
+        let listed = volume.read_dir("/SUB").unwrap();
+        let old = listed.iter().skip(12).find(|entry| entry.name != name);
+        assert!(old.is_none(), "stopped after {cut} writes: {old:?}");
+        if done {
+            assert_eq!(listed.len(), 13);
+            cuts = cut;
+            break;
+        }
+    }
+    assert!(cuts > 4, "only {cuts} writes");
+}

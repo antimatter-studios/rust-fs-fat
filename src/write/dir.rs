@@ -90,6 +90,14 @@ pub(crate) struct Placement {
 
 const LFN_POSITIONS: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
 
+/// The slot of the end marker, or the number of slots when there is none.
+fn end_marker(bytes: &[u8]) -> usize {
+    bytes
+        .chunks_exact(32)
+        .position(|slot| slot[0] == 0)
+        .unwrap_or(bytes.len() / 32)
+}
+
 /// The live entries of a directory stream, up to its end marker.
 pub(crate) fn parse(bytes: &[u8]) -> Vec<Entry> {
     let mut entries = Vec::new();
@@ -203,7 +211,9 @@ impl<Device: BlockRead> Volume<Device> {
 
 impl<Device: BlockDevice> WriteVolume<Device> {
     /// Writes `data` at `offset` in the directory stream, in pieces that stay
-    /// inside one cluster each. The stream's copy is updated too.
+    /// inside one cluster each. The stream's copy is updated too. The piece
+    /// over the end marker, when there is one, goes last: until then nothing
+    /// after the marker shows, neither the other pieces nor old entries.
     pub(crate) fn write_dir_bytes(
         &mut self,
         stream: &mut DirStream,
@@ -218,15 +228,20 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             self.write_volume(base + offset as u64, data)?;
         } else {
             let size = self.cluster_bytes();
+            let marker = end_marker(&stream.bytes) * 32 / size;
+            let mut pieces = Vec::new();
             let mut done = 0;
             while done < data.len() {
                 let at = offset + done;
                 let within = at % size;
                 let piece = (size - within).min(data.len() - done);
-                let cluster = stream.clusters[at / size];
-                let device = self.volume.cluster_offset(cluster)? + within as u64;
-                self.write_volume(device, &data[done..done + piece])?;
+                let device = self.volume.cluster_offset(stream.clusters[at / size])?;
+                pieces.push((at / size == marker, device + within as u64, done, piece));
                 done += piece;
+            }
+            pieces.sort_by_key(|(last, ..)| *last);
+            for (_, device, from, length) in pieces {
+                self.write_volume(device, &data[from..from + length])?;
             }
         }
         stream.bytes[offset..offset + data.len()].copy_from_slice(data);
@@ -254,11 +269,12 @@ impl<Device: BlockDevice> WriteVolume<Device> {
     /// directory has to grow, or that it cannot.
     pub(crate) fn plan_insert(&self, stream: &DirStream, count: usize) -> Result<Placement> {
         let total = stream.bytes.len() / 32;
+        let end = end_marker(&stream.bytes);
         let mut run = 0usize;
         let mut start = 0usize;
         for index in 0..total {
-            let first = stream.bytes[index * 32];
-            if first == 0 || first == 0xE5 {
+            // Everything from the end marker on is free, whatever it holds.
+            if index >= end || stream.bytes[index * 32] == 0xE5 {
                 if run == 0 {
                     start = index;
                 }
@@ -311,6 +327,15 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             stream.clusters.extend(new);
         }
         let data: Vec<u8> = entries.iter().flatten().copied().collect();
+        // Entries over the end marker move it. The new one is written first,
+        // so that old entries left after it never show.
+        let after = placement.offset + data.len();
+        if after < stream.bytes.len()
+            && after > end_marker(&stream.bytes) * 32
+            && stream.bytes[after] != 0
+        {
+            self.write_dir_bytes(stream, after, &[0])?;
+        }
         self.write_dir_bytes(stream, placement.offset, &data)
     }
 

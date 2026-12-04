@@ -1,0 +1,19 @@
+### Fixed
+- A change that is refused (no room, a bad name, a name that exists) no longer marks the volume dirty. The mark is written just before the first real write.
+- A new name no longer brings back old entries after the end marker of a folder, and is no longer written after the marker, where no reader looks.
+- Moving a folder whose start cluster is not valid no longer stops halfway with the folder under both names.
+- Moving a folder that has lost its `..` entry is refused. It changed the start cluster of the file in that place.
+- Removing or shortening a file whose cluster chain loops frees each cluster once. The free count was far too high after it, and a shortened file lost a cluster it still used.
+- Shortening a damaged file to more than its clusters hold is refused.
+- Removing a file that leads to a cluster marked bad no longer makes that cluster free.
+- **A change to a file or folder no longer harms another one that uses the same clusters.** Writing, shortening or removing such a file or folder is refused, as is any change inside such a folder; the file can still be renamed, and everything else on the volume still takes changes.
+- `format_path` that refuses its options no longer makes a new file or grows an old one first.
+- A device whose blocks are larger than the sectors asked for keeps its old volume: the format is refused before it writes. With sectors as large as the blocks, the format now works.
+- A cluster that one copy of the table calls free and another copy does not is no longer given to a new file, so a file the damaged copy has lost can still be recovered.
+- A file or folder with a cluster that the copies of the table do not agree on is not changed, because the end of its chain may belong to another file. It can still be read and renamed. On a volume where one whole copy is blank or very old, this stops changes to every file and folder that copy does not know, until the volume is repaired.
+- A copy of the table that cannot be read does not stop a volume from being opened for writing. At most three copies are compared with the first.
+- Opening or checking a volume whose folders share one long cluster chain no longer reads that chain once for each folder.
+- After `write_fat_entry`, what is refused and the free count follow the entries as they now are.
+- A new long name that crosses two clusters of a folder shows no old entries if the write stops halfway.
+- A file that another copy of the table leads into is not changed either: it may hold the rest of the file that leads to it.
+- Removing a file whose first cluster was already freed on its own gives that cluster back to the free count at once.
