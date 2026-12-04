@@ -455,8 +455,18 @@ impl<Device: BlockDevice> WriteVolume<Device> {
 
     /// Frees `clusters`, which must be the tail (or all) of a chain.
     pub(crate) fn free_clusters_of(&mut self, clusters: &[u32]) -> Result<()> {
+        let last = clusters
+            .last()
+            .map(|last| self.fat_value(*last))
+            .transpose()?;
         let updates: Vec<(u32, u32)> = clusters.iter().map(|cluster| (*cluster, 0)).collect();
         self.write_fat_entries(&updates)?;
+        // A loop may go back to a cluster that is kept.
+        if let Some(FatValue::Next(back)) = last {
+            if let Some(uses) = self.shared.get_mut(&back) {
+                *uses -= 1;
+            }
+        }
         // What a loop used twice is used by nothing now.
         for cluster in clusters {
             self.shared.remove(cluster);

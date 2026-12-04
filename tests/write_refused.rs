@@ -295,6 +295,27 @@ fn shortening_a_loop_keeps_the_clusters_the_file_still_has() {
     }
 }
 
+/// The cluster the loop went back to is used once when its link is gone.
+#[test]
+fn a_loop_that_was_cut_takes_changes_before_the_volume_is_closed() {
+    for kind in KINDS {
+        // Cut in the loop, and just before the cluster it went back to.
+        for length in [1000, 500] {
+            let (disk, _, first) = looped(kind);
+            let mut volume = mount(&disk);
+            let free = volume.free_clusters();
+            let file = volume.open("/LONG").unwrap();
+            volume.truncate(&file, length).unwrap();
+            volume.write(&file, 0, b"new").unwrap();
+            volume.truncate(&file, 1500).unwrap();
+            assert_eq!(volume.stat("/LONG").unwrap().first_cluster, first);
+            volume.unlink("/LONG").unwrap();
+            assert_eq!(volume.free_clusters(), free + 3, "{kind:?}");
+            volume.unmount().unwrap();
+        }
+    }
+}
+
 /// What is read back as the file's new length is not there.
 #[test]
 fn shortening_to_more_than_the_chain_holds_is_refused() {
