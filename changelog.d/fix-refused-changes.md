@@ -5,3 +5,4 @@
 - Moving a folder that has lost its `..` entry is refused. It changed the start cluster of the file in that place.
 - Removing or shortening a file whose cluster chain loops frees each cluster once. The free count was far too high after it, and a shortened file lost a cluster it still used.
 - Shortening a damaged file to more than its clusters hold is refused.
+- Removing a file that leads to a cluster marked bad no longer makes that cluster free.

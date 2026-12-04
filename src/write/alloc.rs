@@ -210,8 +210,16 @@ impl<Device: BlockRead> Volume<Device> {
 
     /// The chain as far as it can be followed, each cluster once, for removing
     /// a file whose chain is damaged: what is sound is still freed.
+    ///
+    /// A cluster that is marked bad, or free already, is not freed.
     pub(crate) fn chain_prefix(&self, first: u32) -> Result<Vec<u32>> {
-        Ok(self.follow_chain(first)?.0)
+        let (mut chain, stopped) = self.follow_chain(first)?;
+        if let (Some(_), Some(last)) = (stopped, chain.last()) {
+            if matches!(self.fat_value(*last)?, FatValue::Bad | FatValue::Free) {
+                chain.pop();
+            }
+        }
+        Ok(chain)
     }
 
     /// Why nothing may be written: a file or folder leads to a free cluster, or

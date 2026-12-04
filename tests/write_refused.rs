@@ -313,3 +313,29 @@ fn shortening_to_more_than_the_chain_holds_is_refused() {
         }
     }
 }
+
+#[test]
+fn a_bad_cluster_is_not_freed_with_the_file_that_leads_to_it() {
+    for kind in KINDS {
+        let bad = 0x0FFF_FFF7u32;
+        let bad = match kind {
+            FatKind::Fat12 => bad & 0xFFF,
+            FatKind::Fat16 => bad & 0xFFFF,
+            FatKind::Fat32 => bad,
+        };
+        let (disk, layout) = sample(kind);
+        let volume = mount(&disk);
+        let first = volume.stat("/LONG").unwrap().first_cluster;
+        let free = volume.free_clusters();
+        drop(volume);
+        layout.set_entry(&disk, first as usize + 2, bad);
+        let mut volume = mount(&disk);
+        volume.unlink("/LONG").unwrap();
+        assert_eq!(volume.free_clusters(), free + 2, "{kind:?}");
+        let mark = volume.fat_value(first + 2).unwrap();
+        assert!(
+            matches!(mark, fs_fat32::primitives::FatValue::Bad),
+            "{kind:?}"
+        );
+    }
+}
