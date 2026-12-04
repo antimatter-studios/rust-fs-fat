@@ -21,22 +21,6 @@ jobs:
       - id: pick-cli
         run: runner-gate pick linux-x64 cli
 
-  # The old required checks use no runner when the shared gate succeeds.
-  # Remove these jobs after branch protection requires only the shared gate.
-  test-linux-gate:
-    needs: linux-gate
-    if: ${{ always() && needs.linux-gate.result != 'success' }}
-    runs-on: ubuntu-latest
-    steps:
-      - run: exit 1
-
-  cli-gate:
-    needs: linux-gate
-    if: ${{ always() && needs.linux-gate.result != 'success' }}
-    runs-on: ubuntu-latest
-    steps:
-      - run: exit 1
-
   test-linux:
     name: Rust on ubuntu-latest
     needs: [linux-gate]
