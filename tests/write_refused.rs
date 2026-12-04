@@ -717,6 +717,71 @@ fn not_every_one_of_many_copies_of_the_table_is_compared() {
     assert!(disk.reads() - reads < 60, "{} reads", disk.reads() - reads);
 }
 
+/// Folders that all start in one long chain: each piece of it is read once.
+#[test]
+fn folders_that_share_a_chain_do_not_multiply_the_work() {
+    const CHAIN: usize = 1000;
+    for kind in KINDS {
+        let (disk, layout) = sample(kind);
+        for index in 0..CHAIN {
+            let cluster = 100 + index;
+            let next = if index + 1 == CHAIN {
+                end_mark(kind)
+            } else {
+                cluster as u32 + 1
+            };
+            layout.set_entry(&disk, cluster, next);
+            // Every slot is a removed entry: no end marker.
+            let removed = [[0xE5; 32]; 16].concat();
+            disk.patch(layout.cluster_offset(cluster) as u64, &removed);
+        }
+        // The last cluster holds a file that starts where `/LONG` does.
+        let mut entry = disk.read(root_slot(&layout, 1), 32);
+        entry[..5].copy_from_slice(b"AGAIN");
+        let last = layout.cluster_offset(100 + CHAIN - 1) as u64;
+        disk.patch(last, &entry);
+        let mut volume = mount(&disk);
+        for index in 0..100 {
+            volume.mkdir(&format!("/SUB/D{index}")).unwrap();
+        }
+        let sub = volume.stat("/SUB").unwrap().first_cluster;
+        let chain = volume.chain_candidates(sub, 100).unwrap();
+        volume.unmount().unwrap();
+        for index in 0..100 {
+            let (cluster, slot) = ((index + 2) / 16, (index + 2) % 16);
+            let at = layout.cluster_offset(chain[cluster] as usize) + slot * 32;
+            let first = (100 + index * 2) as u16;
+            disk.patch(at as u64 + 26, &first.to_le_bytes());
+        }
+        let reads = disk.reads();
+        let volume = mount(&disk);
+        let reads = disk.reads() - reads;
+        assert!(reads < 5 * CHAIN as u64, "{kind:?}: {reads} reads");
+        drop(volume);
+        refused(&disk, "a file another folder has too", |v| {
+            v.unlink("/LONG")
+        });
+        refused(&disk, "a folder in the chain", |v| v.mkdir("/SUB/D99/NEW"));
+    }
+}
+
+/// A folder whose chain goes round, or that breaks, still stops the mount,
+/// also after its end marker.
+#[test]
+fn a_folder_with_a_damaged_chain_is_not_written_to() {
+    for kind in KINDS {
+        for next in [0, 1, 2] {
+            let (disk, layout) = sample(kind);
+            let sub = mount(&disk).stat("/SUB").unwrap().first_cluster;
+            let next = [1, sub, sub + 1][next];
+            layout.set_entry(&disk, sub as usize, next);
+            layout.set_entry(&disk, sub as usize + 1, sub);
+            let error = WriteVolume::mount(disk.clone()).err();
+            assert!(matches!(error, Some(Error::Dirty(_))), "{kind:?}: {next}");
+        }
+    }
+}
+
 fn bits(kind: FatKind) -> u32 {
     match kind {
         FatKind::Fat12 => 12,

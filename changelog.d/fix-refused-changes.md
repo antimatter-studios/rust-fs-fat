@@ -12,3 +12,4 @@
 - A cluster that one copy of the table calls free and another copy does not is no longer given to a new file, so a file the damaged copy has lost can still be recovered.
 - A file or folder with a cluster that the copies of the table do not agree on is not changed, because the end of its chain may belong to another file. It can still be read and renamed. On a volume where one whole copy is blank or very old, this stops changes to every file and folder that copy does not know, until the volume is repaired.
 - A copy of the table that cannot be read does not stop a volume from being opened for writing. At most three copies are compared with the first.
+- Opening or checking a volume whose folders share one long cluster chain no longer reads that chain once for each folder.

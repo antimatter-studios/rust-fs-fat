@@ -3,12 +3,11 @@
 
 use super::dir::{self, DirId};
 use super::WriteVolume;
-use crate::boot::FatKind;
+use crate::boot::{BootSector, FatKind};
 use crate::primitives::{classify_fat_value, FatValue};
 use crate::volume::Volume;
 use crate::{Error, Result};
 use fs_core::{BlockDevice, BlockRead};
-use std::collections::HashSet;
 
 /// Entries read from the FAT in one go while scanning.
 const SCAN_ENTRIES: u32 = 16_384;
@@ -92,6 +91,36 @@ pub(crate) struct FatScan {
     /// A bit for each, set when the copies of the FAT disagree about it; empty
     /// when they agree.
     pub disagree: Vec<u8>,
+}
+
+impl FatScan {
+    /// Counts what the entries of a folder in `bytes` start at, and adds the
+    /// folders among them to `folders`. False when one starts at a free cluster.
+    fn add_starts(&mut self, boot: &BootSector, bytes: &[u8], folders: &mut Vec<u32>) -> bool {
+        for entry in dir::parse(bytes) {
+            let first = entry.first_cluster(boot.kind);
+            let valid = (2..boot.cluster_count + 2).contains(&first);
+            if entry.is_dot() || entry.attributes() & 0x08 != 0 || !valid {
+                continue;
+            }
+            if self.is_free[first as usize / 8] & (1 << (first % 8)) != 0 {
+                return false;
+            }
+            self.uses.add(first);
+            if entry.is_dir() {
+                folders.push(first);
+            }
+        }
+        true
+    }
+}
+
+/// Sets the bit of `cluster`. Says whether it was not set before.
+fn mark(bits: &mut [u8], cluster: u32) -> bool {
+    let (at, bit) = (cluster as usize / 8, 1 << (cluster % 8));
+    let new = bits[at] & bit == 0;
+    bits[at] |= bit;
+    new
 }
 
 /// A piece of the active FAT kept while a chain is followed.
@@ -339,40 +368,70 @@ impl<Device: BlockRead> Volume<Device> {
     }
 
     /// Says so when a file or folder starts at a free cluster, or a folder
-    /// cannot be read.
+    /// cannot be read. Folders of a damaged volume may share clusters, so each
+    /// cluster is followed once and read once: the work has the size of the
+    /// volume, whatever the damage.
     fn starts_at_a_free_cluster(&self, scan: &mut FatScan) -> Result<Option<&'static str>> {
+        const STARTS_FREE: &str =
+            "a file or folder starts at a free cluster; check and repair the volume before writing";
         let boot = self.boot();
-        let clusters = 2..boot.cluster_count + 2;
-        let mut seen = HashSet::new();
-        let mut folders = vec![self.root_id()];
+        let mut folders = Vec::new();
         if boot.kind == FatKind::Fat32 {
             scan.uses.add(boot.root_cluster);
-            seen.insert(boot.root_cluster);
+            folders.push(boot.root_cluster);
+        } else {
+            let root = self.load_dir(self.root_id())?;
+            if !scan.add_starts(boot, &root.bytes, &mut folders) {
+                return Ok(Some(STARTS_FREE));
+            }
         }
-        while let Some(folder) = folders.pop() {
-            let stream = match self.load_dir(folder) {
-                Ok(stream) => stream,
-                Err(Error::Device(error)) => return Err(Error::Device(error)),
-                Err(_) => {
+        let mut followed = vec![0u8; scan.is_free.len()];
+        let mut read = vec![0u8; scan.is_free.len()];
+        let mut bytes = vec![0u8; self.cluster_bytes()];
+        let mut window = Window {
+            start: 0,
+            bytes: Vec::new(),
+        };
+        while let Some(first) = folders.pop() {
+            let mut own = Vec::new();
+            let mut ended = false;
+            let mut current = first;
+            loop {
+                // What comes after a cluster that was read was read with it, or
+                // is after the end marker.
+                if !ended && mark(&mut read, current) {
+                    self.read_bytes(self.cluster_offset(current)?, &mut bytes)?;
+                    if !scan.add_starts(boot, &bytes, &mut folders) {
+                        return Ok(Some(STARTS_FREE));
+                    }
+                    ended = bytes.chunks_exact(32).any(|slot| slot[0] == 0);
+                } else {
+                    ended = true;
+                }
+                let first_time = mark(&mut followed, current);
+                if first_time {
+                    own.push(current);
+                }
+                // What was followed before came to a proper end, unless it is
+                // of this folder: then the chain loops.
+                let sound = if ended && !first_time {
+                    !own.contains(&current)
+                } else {
+                    let raw = self.fat_value_in(&mut window, current)?;
+                    match classify_fat_value(boot.kind, raw, boot.cluster_count + 1) {
+                        FatValue::Next(next) => {
+                            current = next;
+                            continue;
+                        }
+                        end => end == FatValue::EndOfChain,
+                    }
+                };
+                if !sound {
                     return Ok(Some(
                         "a folder cannot be read; check and repair the volume before writing",
-                    ))
-                }
-            };
-            for entry in dir::parse(&stream.bytes) {
-                let first = entry.first_cluster(boot.kind);
-                if entry.is_dot() || entry.attributes() & 0x08 != 0 || !clusters.contains(&first) {
-                    continue;
-                }
-                if scan.is_free[first as usize / 8] & (1 << (first % 8)) != 0 {
-                    return Ok(Some(
-                        "a file or folder starts at a free cluster; check and repair the volume before writing",
                     ));
                 }
-                scan.uses.add(first);
-                if entry.is_dir() && seen.insert(first) {
-                    folders.push(DirId(first));
-                }
+                break;
             }
         }
         Ok(None)
