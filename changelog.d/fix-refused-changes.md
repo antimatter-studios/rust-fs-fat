@@ -1,2 +1,3 @@
 ### Fixed
 - A change that is refused (no room, a bad name, a name that exists) no longer marks the volume dirty. The mark is written just before the first real write.
+- A new name no longer brings back old entries after the end marker of a folder, and is no longer written after the marker, where no reader looks.

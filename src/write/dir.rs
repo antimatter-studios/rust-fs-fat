@@ -90,6 +90,14 @@ pub(crate) struct Placement {
 
 const LFN_POSITIONS: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
 
+/// The slot of the end marker, or the number of slots when there is none.
+fn end_marker(bytes: &[u8]) -> usize {
+    bytes
+        .chunks_exact(32)
+        .position(|slot| slot[0] == 0)
+        .unwrap_or(bytes.len() / 32)
+}
+
 /// The live entries of a directory stream, up to its end marker.
 pub(crate) fn parse(bytes: &[u8]) -> Vec<Entry> {
     let mut entries = Vec::new();
@@ -254,11 +262,12 @@ impl<Device: BlockDevice> WriteVolume<Device> {
     /// directory has to grow, or that it cannot.
     pub(crate) fn plan_insert(&self, stream: &DirStream, count: usize) -> Result<Placement> {
         let total = stream.bytes.len() / 32;
+        let end = end_marker(&stream.bytes);
         let mut run = 0usize;
         let mut start = 0usize;
         for index in 0..total {
-            let first = stream.bytes[index * 32];
-            if first == 0 || first == 0xE5 {
+            // Everything from the end marker on is free, whatever it holds.
+            if index >= end || stream.bytes[index * 32] == 0xE5 {
                 if run == 0 {
                     start = index;
                 }
@@ -311,6 +320,15 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             stream.clusters.extend(new);
         }
         let data: Vec<u8> = entries.iter().flatten().copied().collect();
+        // Entries over the end marker move it. The new one is written first,
+        // so that old entries left after it never show.
+        let after = placement.offset + data.len();
+        if after < stream.bytes.len()
+            && after > end_marker(&stream.bytes) * 32
+            && stream.bytes[after] != 0
+        {
+            self.write_dir_bytes(stream, after, &[0])?;
+        }
         self.write_dir_bytes(stream, placement.offset, &data)
     }
 

@@ -128,3 +128,69 @@ fn a_name_or_a_folder_that_does_not_fit_changes_nothing() {
         });
     }
 }
+
+fn root_at(layout: &Layout) -> u64 {
+    match layout.kind {
+        FatKind::Fat32 => layout.cluster_offset(2) as u64,
+        _ => layout.root_offset() as u64,
+    }
+}
+
+fn names(volume: &WriteVolume<Disk>, path: &str) -> Vec<String> {
+    let list = volume.read_dir(path).unwrap();
+    list.into_iter().map(|entry| entry.name).collect()
+}
+
+/// Every slot after the end marker is free, whatever is left in it.
+#[test]
+fn a_new_name_does_not_bring_back_what_is_after_the_end_marker() {
+    for kind in KINDS {
+        for (name, what) in [("NEW", "one entry"), ("a name of three entries", "three")] {
+            // The marker is in slot 3, and an old entry in slot 4 to 8.
+            for ghost in 4..9 {
+                let (disk, layout) = sample(kind);
+                let root = root_at(&layout);
+                let mut old = disk.read(root, 32);
+                old[..5].copy_from_slice(b"GHOST");
+                disk.patch(root + ghost * 32, &old);
+                let mut volume = mount(&disk);
+                volume.create_file(&format!("/{name}")).unwrap();
+                assert_eq!(
+                    names(&volume, "/"),
+                    ["KEPT", "LONG", "SUB", name],
+                    "{kind:?}: {what}, an old entry in slot {ghost}"
+                );
+                volume.rename("/SUB", "/another long name").unwrap();
+                assert_eq!(
+                    names(&volume, "/"),
+                    ["KEPT", "LONG", name, "another long name"],
+                    "{kind:?}: {what}, a rename, an old entry in slot {ghost}"
+                );
+                volume.unmount().unwrap();
+            }
+        }
+    }
+}
+
+/// A folder whose old entries reach its last slot grows past them.
+#[test]
+fn a_folder_grows_over_what_is_after_its_end_marker() {
+    for kind in KINDS {
+        let (disk, layout) = sample(kind);
+        let mut volume = mount(&disk);
+        for index in 0..12 {
+            volume.create_file(&format!("/SUB/S{index}")).unwrap();
+        }
+        let sub = volume.stat("/SUB").unwrap().first_cluster as usize;
+        volume.unmount().unwrap();
+        let at = layout.cluster_offset(sub) as u64;
+        let old = disk.read(root_at(&layout), 32);
+        disk.patch(at + 15 * 32, &old);
+        let mut volume = mount(&disk);
+        let name = "a name of three entries";
+        volume.create_file(&format!("/SUB/{name}")).unwrap();
+        let listed = names(&volume, "/SUB");
+        assert_eq!(listed.len(), 13, "{kind:?}: {listed:?}");
+        assert_eq!(listed[12], name, "{kind:?}");
+    }
+}
