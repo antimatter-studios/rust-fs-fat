@@ -102,6 +102,8 @@ pub struct WriteVolume<Device: BlockDevice> {
     id: u64,
     /// Free clusters, counted at mount and kept current.
     free: u32,
+    /// The clusters used more than once, as counted at mount, and how often.
+    shared: HashMap<u32, u32>,
     /// Where the next allocation starts looking.
     next_free: u32,
     /// The FAT32 FSInfo sector, when the volume has a valid one.
@@ -194,13 +196,14 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             fat_copies,
             id: NEXT_VOLUME.fetch_add(1, Ordering::Relaxed),
             free: 0,
+            shared: HashMap::new(),
             next_free: 2,
             fsinfo,
             slots: HashMap::new(),
             next_identity: 0,
             clock: FatTimestamp::now,
         };
-        mount.free = mount.scan_free()?;
+        mount.scan_free()?;
         if let Some(info) = &mount.fsinfo {
             let hint = info.written_next;
             if (2..boot.cluster_count + 2).contains(&hint) {

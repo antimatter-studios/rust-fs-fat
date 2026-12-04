@@ -6,3 +6,4 @@
 - Removing or shortening a file whose cluster chain loops frees each cluster once. The free count was far too high after it, and a shortened file lost a cluster it still used.
 - Shortening a damaged file to more than its clusters hold is refused.
 - Removing a file that leads to a cluster marked bad no longer makes that cluster free.
+- **A change to a file or folder no longer harms another one that uses the same clusters.** Writing, shortening or removing such a file or folder is refused, as is any change inside such a folder; the file can still be renamed, and everything else on the volume still takes changes.

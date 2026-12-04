@@ -339,3 +339,111 @@ fn a_bad_cluster_is_not_freed_with_the_file_that_leads_to_it() {
         );
     }
 }
+
+#[test]
+fn a_file_that_shares_clusters_with_another_is_not_changed() {
+    type Damage = fn(&Disk, &Layout, u32, u32);
+    let damages: [(&str, Damage); 3] = [
+        ("two names, one start", |d, l, kept, _| {
+            set_first(d, l, 1, kept)
+        }),
+        ("a start inside the other", |d, l, _, long| {
+            set_first(d, l, 0, long + 1)
+        }),
+        ("two chains that meet", |d, l, kept, long| {
+            l.set_entry(d, kept as usize, long + 1)
+        }),
+    ];
+    for kind in KINDS {
+        for (what, damage) in damages {
+            let (disk, layout) = sample(kind);
+            let volume = mount(&disk);
+            let kept = volume.stat("/KEPT").unwrap().first_cluster;
+            let long = volume.stat("/LONG").unwrap().first_cluster;
+            drop(volume);
+            damage(&disk, &layout, kept, long);
+            disk.patch(root_slot(&layout, 1) + 28, &500u32.to_le_bytes());
+            for path in ["/KEPT", "/LONG"] {
+                refused(&disk, &format!("{what}: unlink"), |v| v.unlink(path));
+                refused(&disk, &format!("{what}: shorten"), |v| {
+                    let file = v.open(path)?;
+                    v.truncate(&file, 0)
+                });
+                refused(&disk, &format!("{what}: write"), |v| {
+                    let file = v.open(path)?;
+                    v.write(&file, 0, b"x").map(drop)
+                });
+                refused(&disk, &format!("{what}: grow"), |v| {
+                    let file = v.open(path)?;
+                    v.truncate(&file, 5000)
+                });
+            }
+            // Everything that shares nothing still takes changes.
+            let mut volume = mount(&disk);
+            volume.rename("/KEPT", "/MOVED").unwrap();
+            let file = volume.create_file("/SUB/OTHER").unwrap();
+            volume.write(&file, 0, &[7; 2000]).unwrap();
+            volume.truncate(&file, 100).unwrap();
+            volume.unlink("/SUB/OTHER").unwrap();
+            volume.rmdir("/SUB").unwrap();
+            volume.unmount().unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_folder_that_shares_clusters_is_not_changed() {
+    for kind in KINDS {
+        let (disk, layout) = sample(kind);
+        let volume = mount(&disk);
+        let sub = volume.stat("/SUB").unwrap().first_cluster;
+        drop(volume);
+        // A file over the folder's cluster.
+        set_first(&disk, &layout, 0, sub);
+        refused(&disk, "create in it", |v| v.create_file("/SUB/X").map(drop));
+        refused(&disk, "mkdir in it", |v| v.mkdir("/SUB/X"));
+        refused(&disk, "move into it", |v| v.rename("/LONG", "/SUB/X"));
+        refused(&disk, "remove it", |v| v.rmdir("/SUB"));
+        refused(&disk, "write the file over it", |v| {
+            let file = v.open("/KEPT")?;
+            v.write(&file, 0, b"x").map(drop)
+        });
+        refused(&disk, "remove the file over it", |v| v.unlink("/KEPT"));
+    }
+}
+
+/// Entries already in a folder that shares its cluster with a file, and a
+/// folder moved elsewhere, change that cluster too.
+#[test]
+fn what_is_in_a_folder_that_shares_clusters_is_not_changed() {
+    for kind in KINDS {
+        let (disk, layout) = sample(kind);
+        let mut volume = mount(&disk);
+        volume.mkdir("/DEST").unwrap();
+        volume.mkdir("/SUB/DIR").unwrap();
+        volume.create_file("/SUB/IN").unwrap();
+        let sub = volume.stat("/SUB").unwrap().first_cluster;
+        volume.unmount().unwrap();
+        set_first(&disk, &layout, 0, sub);
+        refused(&disk, "remove", |v| v.unlink("/SUB/IN"));
+        refused(&disk, "rename", |v| v.rename("/SUB/IN", "/SUB/OUT"));
+        refused(&disk, "move out", |v| v.rename("/SUB/IN", "/OUT"));
+        refused(&disk, "rmdir", |v| v.rmdir("/SUB/DIR"));
+        refused(&disk, "move the folder", |v| v.rename("/SUB", "/DEST/SUB"));
+        refused(&disk, "write", |v| {
+            let file = v.open("/SUB/IN")?;
+            v.write(&file, 0, b"x").map(drop)
+        });
+        refused(&disk, "grow", |v| {
+            let file = v.open("/SUB/IN")?;
+            v.truncate(&file, 10)
+        });
+    }
+}
+
+#[test]
+fn a_file_that_starts_at_the_root_directory_does_not_free_it() {
+    let (disk, layout) = sample(FatKind::Fat32);
+    set_first(&disk, &layout, 0, 2);
+    refused(&disk, "remove", |v| v.unlink("/KEPT"));
+}

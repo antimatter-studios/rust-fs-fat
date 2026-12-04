@@ -337,6 +337,7 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             return Err(Error::Exists);
         }
         let mut stream = located.parent;
+        self.unshared(&stream.clusters)?;
         let name = names::make(&located.leaf, |short| {
             self.short_taken(&stream, short, None)
         })?;
@@ -464,6 +465,8 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         }
         let first = self.first_cluster_of(&raw);
         let mut chain = self.chain(first)?;
+        self.unshared(&chain)?;
+        self.unshared_dir(DirId(handle.dir))?;
         if (chain.len() as u64) * cluster_size < size {
             return Err(Error::Invalid("file chain ends before file size"));
         }
@@ -516,6 +519,8 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         let cluster_size = self.cluster_bytes() as u64;
         let first = self.first_cluster_of(&raw);
         let chain = self.chain_prefix(first)?;
+        self.unshared(&chain)?;
+        self.unshared_dir(DirId(handle.dir))?;
         let keep = length.div_ceil(cluster_size) as usize;
         if keep > chain.len() {
             return Err(Error::Invalid("file chain ends before the new length"));
@@ -581,6 +586,8 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             let first = entry.first_cluster(volume.volume.boot().kind);
             let chain = volume.chain_prefix(first)?;
             let mut stream = located.parent;
+            volume.unshared(&chain)?;
+            volume.unshared(&stream.clusters)?;
             volume.delete_entry(&mut stream, &entry)?;
             volume.slots.remove(&(stream.id.0, entry.slot as u32));
             volume.free_clusters_of(&chain)
@@ -605,6 +612,8 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             }
             let chain = volume.chain_prefix(first)?;
             let mut stream = located.parent;
+            volume.unshared(&chain)?;
+            volume.unshared(&stream.clusters)?;
             volume.delete_entry(&mut stream, &entry)?;
             volume.slots.remove(&(stream.id.0, entry.slot as u32));
             volume.slots.retain(|key, _| key.0 != first);
@@ -643,6 +652,8 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         }
         let mut source_stream = source.parent;
         let mut target_stream = target.parent;
+        self.unshared(&source_stream.clusters)?;
+        self.unshared(&target_stream.clusters)?;
         let except = same_dir.then_some(entry.slot);
         let name = names::make(&target.leaf, |short| {
             self.short_taken(&target_stream, short, except)
@@ -662,7 +673,9 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         // Where a moved directory's `..` is, found before anything changes.
         let mut dotdot = [0u8; 32];
         let dotdot_at = if entry.is_dir() && !same_dir {
-            let offset = self.volume.cluster_offset(entry.first_cluster(kind))? + 32;
+            let first = entry.first_cluster(kind);
+            let offset = self.volume.cluster_offset(first)? + 32;
+            self.unshared_dir(DirId(first))?;
             self.volume.read_bytes(offset, &mut dotdot)?;
             if dotdot[..11] != *b"..         " || dotdot[11] & ATTR_DIRECTORY == 0 {
                 return Err(Error::Invalid("the directory has no '..' entry"));
