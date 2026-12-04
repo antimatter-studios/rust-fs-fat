@@ -194,3 +194,35 @@ fn a_folder_grows_over_what_is_after_its_end_marker() {
         assert_eq!(listed[12], name, "{kind:?}");
     }
 }
+
+/// Where the short entry of root slot `slot` is.
+fn root_slot(layout: &Layout, slot: u64) -> u64 {
+    root_at(layout) + slot * 32
+}
+
+/// Makes the root entry in `slot` start at `cluster`.
+fn set_first(disk: &Disk, layout: &Layout, slot: u64, cluster: u32) {
+    let at = root_slot(layout, slot);
+    disk.patch(at + 26, &(cluster as u16).to_le_bytes());
+    if layout.kind == FatKind::Fat32 {
+        disk.patch(at + 20, &((cluster >> 16) as u16).to_le_bytes());
+    }
+}
+
+#[test]
+fn a_folder_without_a_cluster_is_not_half_moved() {
+    for kind in KINDS {
+        for first in [1u32, 0xFFF0] {
+            let (disk, layout) = sample(kind);
+            mount(&disk).mkdir("/DEST").unwrap();
+            set_first(&disk, &layout, 2, first);
+            if u64::from(first) < layout.clusters as u64 {
+                // A real cluster on this volume: use one past the end.
+                set_first(&disk, &layout, 2, layout.clusters as u32 + 2);
+            }
+            refused(&disk, "a move of a folder with no cluster", |v| {
+                v.rename("/SUB", "/DEST/SUB")
+            });
+        }
+    }
+}

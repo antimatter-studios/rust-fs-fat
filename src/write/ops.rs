@@ -656,17 +656,22 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         if placement.extend > self.free {
             return Err(Error::VolumeFull);
         }
+        // Where a moved directory's `..` is, found before anything changes.
+        let dotdot_at = if entry.is_dir() && !same_dir {
+            Some(self.volume.cluster_offset(entry.first_cluster(kind))? + 32)
+        } else {
+            None
+        };
         self.insert_entries(&mut target_stream, &placement, &entries)?;
         let new_slot = placement.offset + (entries.len() - 1) * 32;
         self.slots.remove(&(target_stream.id.0, new_slot as u32));
-        if entry.is_dir() && !same_dir {
+        if let Some(offset) = dotdot_at {
             // The moved directory's `..` names its new parent.
             let parent = if target_stream.id == self.root_id() {
                 0
             } else {
                 target_stream.id.0
             };
-            let offset = self.volume.cluster_offset(entry.first_cluster(kind))? + 32;
             let mut dotdot = [0u8; 32];
             self.volume.read_bytes(offset, &mut dotdot)?;
             dotdot[26..28].copy_from_slice(&(parent as u16).to_le_bytes());
