@@ -517,6 +517,9 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         let first = self.first_cluster_of(&raw);
         let chain = self.chain_prefix(first)?;
         let keep = length.div_ceil(cluster_size) as usize;
+        if keep > chain.len() {
+            return Err(Error::Invalid("file chain ends before the new length"));
+        }
         let now = (self.clock)();
         raw[28..32].copy_from_slice(&(length as u32).to_le_bytes());
         if keep == 0 {

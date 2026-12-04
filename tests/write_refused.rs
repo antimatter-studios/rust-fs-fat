@@ -292,3 +292,24 @@ fn shortening_a_loop_keeps_the_clusters_the_file_still_has() {
         assert!(read == [6; 1000], "{kind:?}");
     }
 }
+
+/// What is read back as the file's new length is not there.
+#[test]
+fn shortening_to_more_than_the_chain_holds_is_refused() {
+    for kind in KINDS {
+        let (disk, layout) = sample(kind);
+        let first = mount(&disk).stat("/LONG").unwrap().first_cluster;
+        layout.set_entry(&disk, first as usize, 1);
+        refused(&disk, "a chain shorter than the new length", |v| {
+            let file = v.open("/LONG")?;
+            v.truncate(&file, 1000)
+        });
+        // As much as there is, or nothing, is still possible.
+        for length in [512, 0] {
+            let mut volume = mount(&disk);
+            let file = volume.open("/LONG").unwrap();
+            volume.truncate(&file, length).unwrap();
+            volume.unmount().unwrap();
+        }
+    }
+}
