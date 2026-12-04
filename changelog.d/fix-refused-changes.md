@@ -15,3 +15,4 @@
 - Opening or checking a volume whose folders share one long cluster chain no longer reads that chain once for each folder.
 - After `write_fat_entry`, what is refused and the free count follow the entries as they now are.
 - A new long name that crosses two clusters of a folder shows no old entries if the write stops halfway.
+- A file that another copy of the table leads into is not changed either: it may hold the rest of the file that leads to it.

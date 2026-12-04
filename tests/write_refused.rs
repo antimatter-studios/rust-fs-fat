@@ -664,6 +664,45 @@ fn a_folder_the_copies_of_the_table_disagree_about_is_not_changed() {
     }
 }
 
+/// Changes `damage` makes to every copy stay in the second copy alone.
+fn in_the_second_copy(disk: &Disk, layout: &Layout, damage: impl FnOnce()) {
+    let at = layout.fat_offset(0) as u64;
+    let saved = disk.read(at, layout.fat_sectors * layout.sector);
+    damage();
+    disk.patch(at, &saved);
+}
+
+/// Only the second copy says `/A` goes on into `/B`: what it leads to may be
+/// `/A`'s, so `/B` is not changed either.
+#[test]
+fn a_chain_another_copy_of_the_table_leads_into_is_not_changed() {
+    for kind in KINDS {
+        let (disk, layout) = sample(kind);
+        let mut volume = mount(&disk);
+        for name in ["/A", "/B"] {
+            let file = volume.create_file(name).unwrap();
+            volume.write(&file, 0, &[3; 1500]).unwrap();
+        }
+        let a = volume.stat("/A").unwrap().first_cluster;
+        let b = volume.stat("/B").unwrap().first_cluster;
+        volume.unmount().unwrap();
+        in_the_second_copy(&disk, &layout, || {
+            layout.set_entry(&disk, a as usize, b + 1);
+        });
+        for path in ["/A", "/B"] {
+            refused(&disk, "unlink", |v| v.unlink(path));
+            refused(&disk, "shorten", |v| {
+                let file = v.open(path)?;
+                v.truncate(&file, 0)
+            });
+            refused(&disk, "write", |v| {
+                let file = v.open(path)?;
+                v.write(&file, 0, b"x").map(drop)
+            });
+        }
+    }
+}
+
 /// Two marks for the end of a chain say the same.
 #[test]
 fn another_mark_for_the_end_is_no_disagreement() {

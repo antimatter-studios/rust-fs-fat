@@ -244,9 +244,18 @@ impl<Device: BlockRead> Volume<Device> {
                     return true;
                 }
                 for cluster in first..first + count {
-                    if value(&table, cluster) != value(&other, cluster) {
+                    let theirs = value(&other, cluster);
+                    if value(&table, cluster) != theirs {
+                        // And where the other copy goes on: the chain there may
+                        // be the rest of this one.
+                        let next = match theirs {
+                            FatValue::Next(next) => Some(next),
+                            _ => None,
+                        };
                         scan.disagree.resize(bytes, 0);
-                        scan.disagree[cluster as usize / 8] |= 1 << (cluster % 8);
+                        for cluster in std::iter::once(cluster).chain(next) {
+                            scan.disagree[cluster as usize / 8] |= 1 << (cluster % 8);
+                        }
                     }
                 }
                 true
@@ -472,7 +481,8 @@ impl<Device: BlockDevice> WriteVolume<Device> {
     /// its clusters too: changing or freeing it would harm the other. Two
     /// chains that share clusters meet at one that is used more than once. And
     /// refuses it when the copies of the FAT disagree about one of its clusters,
-    /// because the rest of the chain may be another file's.
+    /// because the rest of the chain may be another file's, or where another
+    /// copy leads into it, because it may be the rest of another file.
     pub(crate) fn unshared(&self, chain: &[u32]) -> Result<()> {
         if !self.disagree.is_empty() && chain.iter().any(|cluster| self.is_held(*cluster)) {
             return Err(Error::Invalid(
