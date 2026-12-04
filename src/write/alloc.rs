@@ -95,8 +95,9 @@ pub(crate) struct FatScan {
 
 impl FatScan {
     /// Counts what the entries of a folder in `bytes` start at, and adds the
-    /// folders among them to `folders`. False when one starts at a free cluster.
-    fn add_starts(&mut self, boot: &BootSector, bytes: &[u8], folders: &mut Vec<u32>) -> bool {
+    /// folders among them to `folders`, each once. False when one starts at a
+    /// free cluster.
+    fn add_starts(&mut self, boot: &BootSector, bytes: &[u8], folders: &mut Folders) -> bool {
         for entry in dir::parse(bytes) {
             let first = entry.first_cluster(boot.kind);
             let valid = (2..boot.cluster_count + 2).contains(&first);
@@ -107,12 +108,18 @@ impl FatScan {
                 return false;
             }
             self.uses.add(first);
-            if entry.is_dir() {
-                folders.push(first);
+            if entry.is_dir() && mark(&mut folders.queued, first) {
+                folders.list.push(first);
             }
         }
         true
     }
+}
+
+/// The folders still to be read, and a bit for each that ever was listed.
+struct Folders {
+    list: Vec<u32>,
+    queued: Vec<u8>,
 }
 
 /// Sets the bit of `cluster`. Says whether it was not set before.
@@ -384,10 +391,14 @@ impl<Device: BlockRead> Volume<Device> {
         const STARTS_FREE: &str =
             "a file or folder starts at a free cluster; check and repair the volume before writing";
         let boot = self.boot();
-        let mut folders = Vec::new();
+        let mut folders = Folders {
+            list: Vec::new(),
+            queued: vec![0u8; scan.is_free.len()],
+        };
         if boot.kind == FatKind::Fat32 {
             scan.uses.add(boot.root_cluster);
-            folders.push(boot.root_cluster);
+            mark(&mut folders.queued, boot.root_cluster);
+            folders.list.push(boot.root_cluster);
         } else {
             let root = self.load_dir(self.root_id())?;
             if !scan.add_starts(boot, &root.bytes, &mut folders) {
@@ -401,7 +412,7 @@ impl<Device: BlockRead> Volume<Device> {
             start: 0,
             bytes: Vec::new(),
         };
-        while let Some(first) = folders.pop() {
+        while let Some(first) = folders.list.pop() {
             let mut own = Vec::new();
             let mut ended = false;
             let mut current = first;
