@@ -502,6 +502,45 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         bits.is_some_and(|bits| bits & (1 << (cluster % 8)) != 0)
     }
 
+    /// Whether a cluster whose FAT entry is `entry` may be given to a file: it
+    /// is free, every copy agrees, and nothing leads to it all the same.
+    fn is_available(&self, cluster: u32, entry: u32) -> bool {
+        entry == 0 && !self.is_held(cluster) && self.uses.of(cluster) == 0
+    }
+
+    /// How many of `clusters` are available.
+    pub(crate) fn count_available(&self, clusters: &[u32]) -> Result<u32> {
+        let mut count = 0;
+        for cluster in clusters.iter().filter(|cluster| **cluster >= 2) {
+            let entry = self.fat_entries(*cluster, 1)?[0];
+            count += u32::from(self.is_available(*cluster, entry));
+        }
+        Ok(count)
+    }
+
+    /// The cluster that the FAT value `entry` leads to.
+    pub(crate) fn leads_to(&self, entry: u32) -> Option<u32> {
+        let boot = self.volume.boot();
+        match classify_fat_value(boot.kind, entry, boot.cluster_count + 1) {
+            FatValue::Next(next) => Some(next),
+            _ => None,
+        }
+    }
+
+    /// Notes that the entry of `cluster` was `old` and is now `new`, in every
+    /// copy that is kept in step.
+    pub(crate) fn entry_changed(&mut self, cluster: u32, old: u32, new: u32) {
+        if let Some(next) = self.leads_to(old) {
+            self.uses.remove(next);
+        }
+        if let Some(next) = self.leads_to(new) {
+            self.uses.add(next);
+        }
+        if let Some(bits) = self.disagree.get_mut(cluster as usize / 8) {
+            *bits &= !(1 << (cluster % 8));
+        }
+    }
+
     /// [`unshared`](Self::unshared) for a folder that is not loaded.
     pub(crate) fn unshared_dir(&self, id: DirId) -> Result<()> {
         if !self.uses.shared && self.disagree.is_empty() {
@@ -533,7 +572,7 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             while cluster < to && (found.len() as u32) < count {
                 let span = SCAN_ENTRIES.min(to - cluster);
                 for (index, entry) in self.fat_entries(cluster, span)?.into_iter().enumerate() {
-                    if entry == 0 && !self.is_held(cluster + index as u32) {
+                    if self.is_available(cluster + index as u32, entry) {
                         found.push(cluster + index as u32);
                         if found.len() as u32 == count {
                             break;
@@ -589,6 +628,9 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         // A loop may go back to a cluster that is kept.
         if let Some(FatValue::Next(back)) = last {
             self.uses.remove(back);
+            if !clusters.contains(&back) {
+                self.free += self.count_available(&[back])?;
+            }
         }
         for cluster in clusters {
             self.uses.set(*cluster, 0);

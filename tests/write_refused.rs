@@ -681,6 +681,86 @@ fn another_mark_for_the_end_is_no_disagreement() {
     }
 }
 
+/// Writing entries of the table one by one is what a repair does: the volume
+/// takes changes to what the repair made sound, and refuses what it broke.
+#[test]
+fn entries_written_one_by_one_change_what_is_refused() {
+    for kind in KINDS {
+        let (disk, _) = sample(kind);
+        let mut volume = mount(&disk);
+        let kept = volume.stat("/KEPT").unwrap().first_cluster;
+        let long = volume.stat("/LONG").unwrap().first_cluster;
+        let whole = volume.free_clusters();
+        // Now two chains meet.
+        volume.write_fat_entry(kept, long + 1).unwrap();
+        for path in ["/KEPT", "/LONG"] {
+            assert!(volume.unlink(path).is_err(), "{kind:?}: {path}");
+        }
+        // And now they do not.
+        volume.write_fat_entry(kept, end_mark(kind)).unwrap();
+        // A cluster that is free but led to is not given away.
+        volume.write_fat_entry(long + 2, 0).unwrap();
+        assert_eq!(volume.free_clusters(), whole, "{kind:?}");
+        let fill = volume.create_file("/FILL").unwrap();
+        volume.truncate(&fill, u64::from(whole) * 512).unwrap();
+        let free = volume.fat_value(long + 2).unwrap();
+        assert!(
+            matches!(free, fs_fat32::primitives::FatValue::Free),
+            "{kind:?}: {free:?}"
+        );
+        volume.unlink("/FILL").unwrap();
+        // Repaired: the end of the chain is one cluster earlier.
+        volume.write_fat_entry(long + 1, end_mark(kind)).unwrap();
+        assert_eq!(volume.free_clusters(), whole + 1, "{kind:?}");
+        let file = volume.open("/LONG").unwrap();
+        volume.truncate(&file, 0).unwrap();
+        volume.unlink("/KEPT").unwrap();
+        let free = volume.free_clusters();
+        volume.unmount().unwrap();
+        assert_eq!(mount(&disk).free_clusters(), free, "{kind:?}");
+    }
+}
+
+/// A cluster that is free but led to can be used once the file is gone.
+#[test]
+fn a_freed_entry_is_free_when_the_file_that_leads_to_it_is_removed() {
+    for kind in KINDS {
+        let (disk, _) = sample(kind);
+        let mut volume = mount(&disk);
+        let long = volume.stat("/LONG").unwrap().first_cluster;
+        let before = volume.free_clusters();
+        volume.write_fat_entry(long + 2, 0).unwrap();
+        volume.unlink("/LONG").unwrap();
+        assert_eq!(volume.free_clusters(), before + 3, "{kind:?}");
+        volume.unmount().unwrap();
+        assert_eq!(mount(&disk).free_clusters(), before + 3, "{kind:?}");
+    }
+}
+
+/// An entry that was written is the same in every copy.
+#[test]
+fn an_entry_written_on_its_own_is_agreed_on() {
+    for kind in KINDS {
+        let (disk, layout) = sample(kind);
+        let long = mount(&disk).stat("/LONG").unwrap().first_cluster;
+        in_the_first_copy(&disk, &layout, || {
+            layout.set_entry(&disk, long as usize, end_mark(kind));
+            layout.set_entry(&disk, long as usize + 1, 0);
+            layout.set_entry(&disk, long as usize + 2, 0);
+        });
+        let mut volume = mount(&disk);
+        let free = volume.free_clusters();
+        for (cluster, value) in [(long + 2, end_mark(kind)), (long + 1, long + 2)] {
+            volume.write_fat_entry(cluster, value).unwrap();
+            assert_eq!(volume.free_clusters(), free, "{kind:?}");
+        }
+        volume.write_fat_entry(long, long + 1).unwrap();
+        let file = volume.open("/LONG").unwrap();
+        volume.truncate(&file, 500).unwrap();
+        assert_eq!(volume.free_clusters(), free + 2, "{kind:?}");
+    }
+}
+
 /// A spare copy that cannot be read does not stop the mount, and what was read
 /// of it still counts.
 #[test]

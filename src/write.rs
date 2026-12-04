@@ -256,13 +256,19 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         }
         self.mutate(|volume| {
             let old = volume.fat_entries(cluster, 1)?[0];
+            // What the change can make free, or not: the cluster itself, what
+            // it led to and what it leads to now.
+            let mut touched = vec![cluster];
+            touched.extend(volume.leads_to(old));
+            touched.extend(volume.leads_to(value));
+            touched.sort_unstable();
+            touched.dedup();
+            let before = volume.count_available(&touched)?;
             volume.write_fat_entries(&[(cluster, value)])?;
             if cluster >= 2 {
-                if old == 0 && value != 0 {
-                    volume.free = volume.free.saturating_sub(1);
-                } else if old != 0 && value == 0 {
-                    volume.free += 1;
-                }
+                volume.entry_changed(cluster, old, value);
+                let after = volume.count_available(&touched)?;
+                volume.free = (volume.free + after).saturating_sub(before);
                 volume.write_fsinfo()?;
             }
             Ok(())
