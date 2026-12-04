@@ -8,21 +8,39 @@ permissions:
   contents: read
 
 jobs:
-  # One job per platform, each with its own gate, so each platform picks its
-  # own runner.
-  test-linux-gate:
+  # The Linux test and CLI each reserve a runner from the same gate job.
+  linux-gate:
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
-      runner: ${{ steps.pick.outputs.runner }}
+      test-runner: ${{ steps.pick-test.outputs.runner }}
+      cli-runner: ${{ steps.pick-cli.outputs.runner }}
     steps:
-      - id: pick
-        run: runner-gate pick linux-x64
+      - id: pick-test
+        run: runner-gate pick linux-x64 test-linux
+      - id: pick-cli
+        run: runner-gate pick linux-x64 cli
+
+  # The old required checks use no runner when the shared gate succeeds.
+  # Remove these jobs after branch protection requires only the shared gate.
+  test-linux-gate:
+    needs: linux-gate
+    if: ${{ always() && needs.linux-gate.result != 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
+
+  cli-gate:
+    needs: linux-gate
+    if: ${{ always() && needs.linux-gate.result != 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
 
   test-linux:
     name: Rust on ubuntu-latest
-    needs: [test-linux-gate]
-    runs-on: ${{ needs.test-linux-gate.outputs.runner }}
+    needs: [linux-gate]
+    runs-on: ${{ needs.linux-gate.outputs.test-runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -190,19 +208,10 @@ jobs:
   # [package.metadata.package-cli] declares and refuses it unless it holds
   # exactly that layout. This repository is checked out beside rust-fs-core
   # because package-cli runs in place from there, at the tag release.yml pins.
-  cli-gate:
-    runs-on: antimatter-vps-gate
-    timeout-minutes: 1
-    outputs:
-      runner: ${{ steps.pick.outputs.runner }}
-    steps:
-      - id: pick
-        run: runner-gate pick linux-x64
-
   cli:
     name: cli (the installed tool, on PATH, and its tarball)
-    needs: cli-gate
-    runs-on: ${{ needs.cli-gate.outputs.runner }}
+    needs: linux-gate
+    runs-on: ${{ needs.linux-gate.outputs.cli-runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
