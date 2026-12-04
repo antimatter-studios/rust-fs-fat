@@ -19,7 +19,7 @@ tasks:
       - cargo test --locked --features cli
 
   test:oracle:
-    desc: "Independent validation: mkfs.fat, fsck.fat, mtools and the kernel's vfat driver check the driver and the formatter, in the Linux test VM (sibling ../fs-linux-test-harness, v0.12.0 as in CI)"
+    desc: "Independent validation: mkfs.fat, fsck.fat, mtools and the kernel's vfat driver check the driver and the formatter, in the Linux test VM (sibling ../fs-linux-test-harness, v0.13.0 as in CI)"
     # `up` boots the shared guest and applies scripts/vm-setup.sh; the session
     # then detaches when cargo ends, however it ends, leaving the guest up.
     cmds:

@@ -134,7 +134,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: antimatter-studios/fs-linux-test-harness
-          ref: v0.12.0
+          ref: v0.13.0
           persist-credentials: false
           path: fs-linux-test-harness
       - name: C toolchain for the gated runner
@@ -147,7 +147,7 @@ jobs:
         run: cargo clippy --locked --all-targets --features cli,oracle,windows-oracle -- -D warnings
       - name: Build the oracle tests
         run: cargo test --locked --features cli,oracle --no-run
-      - uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.12.0
+      - uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.13.0
       - name: KVM, QEMU and Vagrant
         id: vm-host
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
