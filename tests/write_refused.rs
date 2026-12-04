@@ -534,3 +534,43 @@ fn a_format_the_blocks_of_the_device_cannot_take_keeps_the_old_volume() {
     };
     format(&device, &big).unwrap();
 }
+
+/// The first copy of the table lost the end of `/LONG`; the second still has
+/// it, so its data is not written over.
+#[test]
+fn a_cluster_one_copy_of_the_table_calls_used_is_not_taken() {
+    for kind in KINDS {
+        let (disk, layout) = sample(kind);
+        let first = mount(&disk).stat("/LONG").unwrap().first_cluster as usize;
+        let second_copy = layout.fat_offset(1) as u64;
+        let length = layout.fat_sectors * layout.sector;
+        let saved = disk.read(second_copy, length);
+        layout.set_entry(&disk, first, 0x0FFF_FFFF >> (28 - bits(kind)));
+        layout.set_entry(&disk, first + 1, 0);
+        layout.set_entry(&disk, first + 2, 0);
+        let free_in_both = mount(&disk).free_clusters();
+        disk.patch(second_copy, &saved);
+        let before = disk.read(layout.cluster_offset(first + 1) as u64, 1024);
+        let mut volume = mount(&disk);
+        assert_eq!(volume.free_clusters(), free_in_both - 2, "{kind:?}");
+        let fill = volume.create_file("/FILL").unwrap();
+        let free = u64::from(volume.free_clusters());
+        volume.truncate(&fill, free * 512).unwrap();
+        assert_eq!(volume.free_clusters(), 0);
+        let after = disk.read(layout.cluster_offset(first + 1) as u64, 1024);
+        assert!(before == after, "{kind:?}: the data is gone");
+        volume.unmount().unwrap();
+        refused(&disk, "a write to a full volume", |v| {
+            let fill = v.open("/FILL")?;
+            v.write(&fill, free * 512, b"x").map(drop)
+        });
+    }
+}
+
+fn bits(kind: FatKind) -> u32 {
+    match kind {
+        FatKind::Fat12 => 12,
+        FatKind::Fat16 => 16,
+        FatKind::Fat32 => 28,
+    }
+}

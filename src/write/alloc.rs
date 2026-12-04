@@ -310,7 +310,9 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         if let Some(why) = self.volume.free_clusters_in_use(&mut scan)? {
             return Err(Error::Dirty(why));
         }
-        self.free = scan.free;
+        let (held, count) = self.held_by_another_copy(&scan.is_free)?;
+        self.free = scan.free - count;
+        self.held = held;
         self.shared = scan.shared;
         Ok(())
     }
@@ -333,6 +335,49 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             }
         }
         Ok(())
+    }
+
+    /// The clusters the active FAT calls free and another copy of it does not:
+    /// a bit for each, or nothing when there are none. The active copy may be
+    /// the damaged one, so they are not taken.
+    fn held_by_another_copy(&self, is_free: &[u8]) -> Result<(Vec<u8>, u32)> {
+        let boot = self.volume.boot();
+        let sector = u64::from(boot.bytes_per_sector);
+        let fat_bytes = u64::from(boot.sectors_per_fat) * sector;
+        let end = boot.cluster_count + 2;
+        let (mut held, mut count) = (Vec::new(), 0);
+        for copy in self.fat_copies.iter().filter(|at| **at != boot.active_fat) {
+            let base = u64::from(boot.reserved_sectors) * sector + u64::from(*copy) * fat_bytes;
+            let mut from = 2u32;
+            while from < end {
+                // An even cluster, so a piece starts at a whole byte.
+                let span = SCAN_ENTRIES.min(end - from);
+                let (start, _) = entry_span(boot.kind, from);
+                let (last, length) = entry_span(boot.kind, from + span - 1);
+                let mut here = vec![0u8; (last + length - start) as usize];
+                self.volume.read_bytes(base + start, &mut here)?;
+                for cluster in from..from + span {
+                    let (at, bit) = (cluster as usize / 8, 1 << (cluster % 8));
+                    if is_free[at] & bit == 0 {
+                        continue;
+                    }
+                    let (offset, _) = entry_span(boot.kind, cluster);
+                    let value = decode(boot.kind, &here, (offset - start) as usize, cluster);
+                    if value != 0 {
+                        held.resize(is_free.len(), 0);
+                        count += u32::from(held[at] & bit == 0);
+                        held[at] |= bit;
+                    }
+                }
+                from += span;
+            }
+        }
+        Ok((held, count))
+    }
+
+    fn is_held(&self, cluster: u32) -> bool {
+        let bits = self.held.get(cluster as usize / 8);
+        bits.is_some_and(|bits| bits & (1 << (cluster % 8)) != 0)
     }
 
     /// [`unshared`](Self::unshared) for a folder that is not loaded.
@@ -366,7 +411,7 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             while cluster < to && (found.len() as u32) < count {
                 let span = SCAN_ENTRIES.min(to - cluster);
                 for (index, entry) in self.fat_entries(cluster, span)?.into_iter().enumerate() {
-                    if entry == 0 {
+                    if entry == 0 && !self.is_held(cluster + index as u32) {
                         found.push(cluster + index as u32);
                         if found.len() as u32 == count {
                             break;
