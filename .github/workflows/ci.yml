@@ -6,9 +6,15 @@ on:
   pull_request:
   merge_group:
 
+# A pull request's superseded run is cancelled, except while its title starts
+# "red:": such a run is the failing test's evidence, so it gets a group of its
+# own commit and is never cancelled. Everything else is keyed by the commit, not
+# the branch: GitHub keeps one pending run per group even with cancelling off,
+# so a third push to main while one runs would replace the second's pending run,
+# and that commit would never be tested. The same block as rust-fs-ext4's.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}${{ startsWith(github.event.pull_request.title, 'red:') && format('-red-{0}', github.event.pull_request.head.sha) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, 'red:') }}
 
 permissions:
   contents: read
@@ -249,10 +255,23 @@ jobs:
           tarball="$(bash ../../../rust-fs-core/scripts/package-cli.sh "$version" linux-x86_64 ../../target/release | tail -n 1)"
           tar -tzvf "$tarball"
 
-  ci-ok:
+  # Its runner from the gate like every other job; GitHub's runner only if the
+  # gate itself could not run.
+  ci-ok-gate:
     if: always()
     needs: [linux-gate, test-linux, test-macos-gate, test-macos, oracle-gate, oracle, cli]
-    runs-on: ubuntu-latest
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64
+
+  ci-ok:
+    if: always()
+    needs: [linux-gate, test-linux, test-macos-gate, test-macos, oracle-gate, oracle, cli, ci-ok-gate]
+    runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
