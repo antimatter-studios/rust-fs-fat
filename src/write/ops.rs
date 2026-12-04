@@ -130,9 +130,9 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         self.free
     }
 
-    /// Runs one operation: marks the volume dirty first, brings the FAT32
-    /// FSInfo hints up to date at the end, and fails the mount if the
-    /// operation fails after it wrote something.
+    /// Runs one operation: brings the FAT32 FSInfo hints up to date at the
+    /// end, and fails the mount if the operation fails after it wrote
+    /// something.
     fn transact<Value>(&mut self, body: impl FnOnce(&mut Self) -> Result<Value>) -> Result<Value> {
         self.mutate(|volume| {
             let value = body(volume)?;

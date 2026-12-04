@@ -284,19 +284,24 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         }
     }
 
-    /// Runs one change: marks the volume dirty first, and if the change
-    /// fails after writing anything, leaves the mount failed and dirty.
+    /// Runs one change. The volume is marked dirty before the change's first
+    /// write, so a change refused before it writes leaves no mark. A change
+    /// that fails after writing leaves the mount failed and dirty.
     pub(crate) fn mutate<Value>(
         &mut self,
         body: impl FnOnce(&mut Self) -> Result<Value>,
     ) -> Result<Value> {
         self.writable()?;
-        self.mark_dirty()?;
         let before = self.writes;
+        let (free, next_free) = (self.free, self.next_free);
         let result = body(self);
-        if result.is_err() && self.writes != before {
-            self.state = State::Failed;
-            let _ = self.volume.device().flush();
+        if result.is_err() {
+            if self.writes == before {
+                (self.free, self.next_free) = (free, next_free);
+            } else {
+                self.state = State::Failed;
+                let _ = self.volume.device().flush();
+            }
         }
         result
     }
@@ -305,10 +310,15 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         if self.marked_dirty {
             return Ok(());
         }
-        self.write_clean_flags(false)?;
-        self.volume.device().flush()?;
+        // Set first, because the marks are written by what calls this.
         self.marked_dirty = true;
-        Ok(())
+        let marked = self
+            .write_clean_flags(false)
+            .and_then(|()| Ok(self.volume.device().flush()?));
+        if marked.is_err() {
+            self.marked_dirty = false;
+        }
+        marked
     }
 
     fn finish(&mut self) -> Result<()> {
@@ -367,6 +377,7 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         if end > self.volume.len() {
             return Err(Error::Bounds);
         }
+        self.mark_dirty()?;
         let sector = u64::from(self.volume.boot().bytes_per_sector);
         let first = offset / sector * sector;
         let last = end.div_ceil(sector) * sector;
@@ -395,6 +406,10 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             if cluster >= boot.cluster_count + 2 {
                 return Err(Error::Bounds);
             }
+        }
+        // Before the sectors are read: the mark changes the first of them.
+        if !updates.is_empty() {
+            self.mark_dirty()?;
         }
         for copy in self.fat_copies.clone() {
             let base = (u64::from(boot.reserved_sectors)
