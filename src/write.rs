@@ -102,8 +102,8 @@ pub struct WriteVolume<Device: BlockDevice> {
     id: u64,
     /// Free clusters, counted at mount and kept current.
     free: u32,
-    /// The clusters used more than once, as counted at mount, and how often.
-    shared: HashMap<u32, u32>,
+    /// How often each cluster is used, counted at mount and kept current.
+    uses: alloc::Uses,
     /// A bit for each cluster that only the active FAT calls free; empty when
     /// there are none.
     held: Vec<u8>,
@@ -199,7 +199,7 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             fat_copies,
             id: NEXT_VOLUME.fetch_add(1, Ordering::Relaxed),
             free: 0,
-            shared: HashMap::new(),
+            uses: alloc::Uses::none(0),
             held: Vec::new(),
             next_free: 2,
             fsinfo,

@@ -8,7 +8,7 @@ use crate::primitives::{classify_fat_value, FatValue};
 use crate::volume::Volume;
 use crate::{Error, Result};
 use fs_core::{BlockDevice, BlockRead};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// Entries read from the FAT in one go while scanning.
 const SCAN_ENTRIES: u32 = 16_384;
@@ -23,6 +23,58 @@ pub(crate) struct FsInfo {
     pub written_next: u32,
 }
 
+/// How often each cluster is used: by an entry that leads to it, or by a file
+/// or folder that starts at it. Two bits for each, so that a damaged table
+/// takes no more memory than a sound one; 3 stands for any number above 2.
+pub(crate) struct Uses {
+    low: Vec<u8>,
+    high: Vec<u8>,
+    /// Whether any was ever used more than once.
+    shared: bool,
+}
+
+impl Uses {
+    pub(crate) fn none(bytes: usize) -> Self {
+        Self {
+            low: vec![0; bytes],
+            high: vec![0; bytes],
+            shared: false,
+        }
+    }
+
+    fn of(&self, cluster: u32) -> u8 {
+        let at = cluster as usize / 8;
+        let bit = |bits: &[u8]| bits[at] >> (cluster % 8) & 1;
+        bit(&self.low) + 2 * bit(&self.high)
+    }
+
+    fn set(&mut self, cluster: u32, uses: u8) {
+        let (at, bit) = (cluster as usize / 8, 1 << (cluster % 8));
+        for (bits, on) in [(&mut self.low, uses & 1), (&mut self.high, uses & 2)] {
+            bits[at] = if on == 0 {
+                bits[at] & !bit
+            } else {
+                bits[at] | bit
+            };
+        }
+    }
+
+    /// Counts one more.
+    fn add(&mut self, cluster: u32) {
+        let uses = self.of(cluster) + 1;
+        self.shared |= uses > 1;
+        self.set(cluster, uses.min(3));
+    }
+
+    /// Counts one less. What was 3 may have been more, and stays.
+    fn remove(&mut self, cluster: u32) {
+        let uses = self.of(cluster);
+        if uses < 3 {
+            self.set(cluster, uses.saturating_sub(1));
+        }
+    }
+}
+
 /// What the active FAT says of the volume's clusters.
 pub(crate) struct FatScan {
     /// How many are free.
@@ -31,22 +83,7 @@ pub(crate) struct FatScan {
     pub leads_to_free: Option<u32>,
     /// A bit for each, set when it is free.
     pub is_free: Vec<u8>,
-    /// A bit for each, set when an entry leads to it or a file or folder
-    /// starts at it.
-    used: Vec<u8>,
-    /// Each cluster used more than once, and how often.
-    pub shared: HashMap<u32, u32>,
-}
-
-impl FatScan {
-    /// Counts one more entry, file or folder that uses `cluster`.
-    fn add_use(&mut self, cluster: u32) {
-        let (at, bit) = (cluster as usize / 8, 1 << (cluster % 8));
-        if self.used[at] & bit != 0 {
-            *self.shared.entry(cluster).or_insert(1) += 1;
-        }
-        self.used[at] |= bit;
-    }
+    pub uses: Uses,
 }
 
 /// A piece of the active FAT kept while a chain is followed.
@@ -121,8 +158,7 @@ impl<Device: BlockRead> Volume<Device> {
             free: 0,
             leads_to_free: None,
             is_free: vec![0u8; bytes],
-            used: vec![0u8; bytes],
-            shared: HashMap::new(),
+            uses: Uses::none(bytes),
         };
         let mut cluster = 2u32;
         while cluster < end {
@@ -133,13 +169,15 @@ impl<Device: BlockRead> Volume<Device> {
                         scan.free += 1;
                         scan.is_free[at as usize / 8] |= 1 << (at % 8);
                     }
-                    FatValue::Next(next) => scan.add_use(next),
+                    FatValue::Next(next) => scan.uses.add(next),
                     _ => {}
                 }
             }
             cluster += count;
         }
-        let both = scan.is_free.iter().zip(&scan.used).map(|(f, led)| f & led);
+        let used = scan.uses.low.iter().zip(&scan.uses.high);
+        let both = scan.is_free.iter().zip(used);
+        let both = both.map(|(free, (low, high))| free & (low | high));
         scan.leads_to_free = (0u32..)
             .zip(both)
             .find(|(_, bits)| *bits != 0)
@@ -259,7 +297,7 @@ impl<Device: BlockRead> Volume<Device> {
         let mut seen = HashSet::new();
         let mut folders = vec![self.root_id()];
         if boot.kind == FatKind::Fat32 {
-            scan.add_use(boot.root_cluster);
+            scan.uses.add(boot.root_cluster);
             seen.insert(boot.root_cluster);
         }
         while let Some(folder) = folders.pop() {
@@ -282,7 +320,7 @@ impl<Device: BlockRead> Volume<Device> {
                         "a file or folder starts at a free cluster; check and repair the volume before writing",
                     ));
                 }
-                scan.add_use(first);
+                scan.uses.add(first);
                 if entry.is_dir() && seen.insert(first) {
                     folders.push(DirId(first));
                 }
@@ -313,7 +351,7 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         let (held, count) = self.held_by_another_copy(&scan.is_free)?;
         self.free = scan.free - count;
         self.held = held;
-        self.shared = scan.shared;
+        self.uses = scan.uses;
         Ok(())
     }
 
@@ -321,14 +359,14 @@ impl<Device: BlockDevice> WriteVolume<Device> {
     /// its clusters too: changing or freeing it would harm the other. Two
     /// chains that share clusters meet at one that is used more than once.
     pub(crate) fn unshared(&self, chain: &[u32]) -> Result<()> {
-        let Some(last) = chain.last().filter(|_| !self.shared.is_empty()) else {
+        let Some(last) = chain.last().filter(|_| self.uses.shared) else {
             return Ok(());
         };
         // A chain that loops uses the cluster it goes back to twice itself.
         let back = self.fat_value(*last)?;
         for cluster in chain {
-            let own = 1 + u32::from(back == FatValue::Next(*cluster));
-            if self.shared.get(cluster).is_some_and(|uses| *uses > own) {
+            let own = 1 + u8::from(back == FatValue::Next(*cluster));
+            if self.uses.of(*cluster) > own {
                 return Err(Error::Invalid(
                     "its clusters are used by another file or folder too; check and repair the volume",
                 ));
@@ -382,7 +420,7 @@ impl<Device: BlockDevice> WriteVolume<Device> {
 
     /// [`unshared`](Self::unshared) for a folder that is not loaded.
     pub(crate) fn unshared_dir(&self, id: DirId) -> Result<()> {
-        if self.shared.is_empty() {
+        if !self.uses.shared {
             return Ok(());
         }
         // The fixed root has no chain.
@@ -447,6 +485,9 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         // anything links to them: a stop in between must not leave a chain
         // that leads to a free cluster.
         self.write_fat_entries(&updates)?;
+        for cluster in new {
+            self.uses.set(*cluster, 1);
+        }
         match previous {
             Some(previous) => self.write_fat_entries(&[(previous, new[0])]),
             None => Ok(()),
@@ -463,13 +504,10 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         self.write_fat_entries(&updates)?;
         // A loop may go back to a cluster that is kept.
         if let Some(FatValue::Next(back)) = last {
-            if let Some(uses) = self.shared.get_mut(&back) {
-                *uses -= 1;
-            }
+            self.uses.remove(back);
         }
-        // What a loop used twice is used by nothing now.
         for cluster in clusters {
-            self.shared.remove(cluster);
+            self.uses.set(*cluster, 0);
         }
         self.free += clusters.len() as u32;
         Ok(())
