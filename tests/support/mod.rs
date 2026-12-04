@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct State {
+    reads: u64,
     writes: u64,
     flushes: u64,
     set_lens: u64,
@@ -23,6 +24,8 @@ struct State {
     read_budget: Option<u64>,
     /// Writes still allowed before every write fails.
     write_budget: Option<u64>,
+    /// Reads that touch these bytes fail.
+    bad_bytes: std::ops::Range<u64>,
     writable: bool,
     events: Vec<Event>,
 }
@@ -203,6 +206,10 @@ impl Disk {
         );
     }
 
+    pub fn reads(&self) -> u64 {
+        self.state().reads
+    }
+
     pub fn writes(&self) -> u64 {
         self.state().writes
     }
@@ -237,6 +244,11 @@ impl Disk {
         self.state().read_budget = Some(reads);
     }
 
+    /// Makes every read that touches `bytes` fail.
+    pub fn fail_reads_of(&self, bytes: std::ops::Range<u64>) {
+        self.state().bad_bytes = bytes;
+    }
+
     pub fn set_writable(&self, writable: bool) {
         self.state().writable = writable;
     }
@@ -268,11 +280,16 @@ impl Disk {
 impl BlockRead for Disk {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> CoreResult<()> {
         let mut state = self.state();
+        state.reads += 1;
         if let Some(budget) = state.read_budget.as_mut() {
             if *budget == 0 {
                 return Err(CoreError::Custom("read refused".into()));
             }
             *budget -= 1;
+        }
+        let bad = &state.bad_bytes;
+        if offset < bad.end && bad.start < offset + buf.len() as u64 {
+            return Err(CoreError::Custom("read refused".into()));
         }
         self.bounds(offset, buf.len())?;
         self.0.device.read_at(offset, buf)

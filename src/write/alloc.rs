@@ -14,6 +14,9 @@ use std::collections::HashSet;
 const SCAN_ENTRIES: u32 = 16_384;
 /// Entries read in one go while several copies of the FAT are compared.
 const COMPARE_ENTRIES: u32 = 262_144;
+/// The most copies of the FAT compared with the active one. A volume has one;
+/// a damaged boot sector can claim hundreds.
+const COMPARED_COPIES: usize = 3;
 /// Bytes of the FAT held while following a chain.
 const WINDOW: u64 = 8192;
 
@@ -166,6 +169,7 @@ impl<Device: BlockRead> Volume<Device> {
     }
 
     /// Reads the whole active FAT, and compares the copies in `others` with it.
+    /// A copy that cannot be read is compared as far as it was read.
     pub(crate) fn scan_fat(&self, others: &[u8]) -> Result<FatScan> {
         let boot = self.boot();
         let end = boot.cluster_count + 2;
@@ -182,6 +186,7 @@ impl<Device: BlockRead> Volume<Device> {
         } else {
             COMPARE_ENTRIES
         };
+        let mut others = others.to_vec();
         let mut first = 2u32;
         while first < end {
             let count = piece.min(end - first);
@@ -202,10 +207,12 @@ impl<Device: BlockRead> Volume<Device> {
                     _ => {}
                 }
             }
-            for copy in others {
-                let other = self.fat_bytes(self.fat_offset(*copy), first, count)?;
+            others.retain(|copy| {
+                let Ok(other) = self.fat_bytes(self.fat_offset(*copy), first, count) else {
+                    return false;
+                };
                 if other == table {
-                    continue;
+                    return true;
                 }
                 for cluster in first..first + count {
                     if value(&table, cluster) != value(&other, cluster) {
@@ -213,7 +220,8 @@ impl<Device: BlockRead> Volume<Device> {
                         scan.disagree[cluster as usize / 8] |= 1 << (cluster % 8);
                     }
                 }
-            }
+                true
+            });
             first += count;
         }
         let used = scan.uses.low.iter().zip(&scan.uses.high);
@@ -388,6 +396,7 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         let active = self.volume.boot().active_fat;
         let mut others = self.fat_copies.clone();
         others.retain(|copy| *copy != active);
+        others.truncate(COMPARED_COPIES);
         let mut scan = self.volume.scan_fat(&others)?;
         if let Some(why) = self.volume.free_clusters_in_use(&mut scan)? {
             return Err(Error::Dirty(why));

@@ -681,6 +681,42 @@ fn another_mark_for_the_end_is_no_disagreement() {
     }
 }
 
+/// A spare copy that cannot be read does not stop the mount, and what was read
+/// of it still counts.
+#[test]
+fn a_spare_copy_of_the_table_that_cannot_be_read_does_not_stop_the_mount() {
+    for kind in KINDS {
+        let (disk, layout) = sample(kind);
+        let free = mount(&disk).free_clusters();
+        let at = layout.fat_offset(1) as u64;
+        // Past what the operations below change.
+        disk.fail_reads_of(at + 4096..at + 4608);
+        let mut volume = mount(&disk);
+        assert_eq!(volume.free_clusters(), free, "{kind:?}");
+        let file = volume.open("/LONG").unwrap();
+        volume.write(&file, 0, b"x").unwrap();
+        volume.unlink("/KEPT").unwrap();
+        volume.unmount().unwrap();
+    }
+}
+
+/// A boot sector can claim 255 copies of the table: few of them are read.
+#[test]
+fn not_every_one_of_many_copies_of_the_table_is_compared() {
+    let (disk, layout) = image(FatKind::Fat16);
+    disk.set_byte(16, 100);
+    let table = disk.read(layout.fat_offset(0) as u64, layout.fat_sectors * 512);
+    for copy in 1..100 {
+        disk.patch(layout.fat_offset(copy) as u64, &table);
+    }
+    // Whatever is in the copies after the first four is not asked for.
+    let from = layout.fat_offset(4) as u64;
+    disk.fail_reads_of(from..layout.fat_offset(100) as u64);
+    let reads = disk.reads();
+    drop(mount(&disk));
+    assert!(disk.reads() - reads < 60, "{} reads", disk.reads() - reads);
+}
+
 fn bits(kind: FatKind) -> u32 {
     match kind {
         FatKind::Fat12 => 12,
