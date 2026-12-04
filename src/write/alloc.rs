@@ -12,6 +12,8 @@ use std::collections::HashSet;
 
 /// Entries read from the FAT in one go while scanning.
 const SCAN_ENTRIES: u32 = 16_384;
+/// Entries read in one go while several copies of the FAT are compared.
+const COMPARE_ENTRIES: u32 = 262_144;
 /// Bytes of the FAT held while following a chain.
 const WINDOW: u64 = 8192;
 
@@ -84,6 +86,9 @@ pub(crate) struct FatScan {
     /// A bit for each, set when it is free.
     pub is_free: Vec<u8>,
     pub uses: Uses,
+    /// A bit for each, set when the copies of the FAT disagree about it; empty
+    /// when they agree.
+    pub disagree: Vec<u8>,
 }
 
 /// A piece of the active FAT kept while a chain is followed.
@@ -120,10 +125,23 @@ fn decode(kind: FatKind, bytes: &[u8], at: usize, cluster: u32) -> u32 {
 
 impl<Device: BlockRead> Volume<Device> {
     pub(crate) fn active_fat_offset(&self) -> u64 {
+        self.fat_offset(self.boot().active_fat)
+    }
+
+    fn fat_offset(&self, copy: u8) -> u64 {
         let boot = self.boot();
-        (u64::from(boot.reserved_sectors)
-            + u64::from(boot.active_fat) * u64::from(boot.sectors_per_fat))
+        (u64::from(boot.reserved_sectors) + u64::from(copy) * u64::from(boot.sectors_per_fat))
             * u64::from(boot.bytes_per_sector)
+    }
+
+    /// The bytes that hold `count` consecutive FAT entries from `first`, at
+    /// least one, in the copy at `base`.
+    fn fat_bytes(&self, base: u64, first: u32, count: u32) -> Result<Vec<u8>> {
+        let (start, _) = entry_span(self.boot().kind, first);
+        let (end, length) = entry_span(self.boot().kind, first + count - 1);
+        let mut bytes = vec![0u8; (end + length - start) as usize];
+        self.read_bytes(base + start, &mut bytes)?;
+        Ok(bytes)
     }
 
     /// `count` consecutive FAT entries from `first`, from the active FAT.
@@ -138,9 +156,7 @@ impl<Device: BlockRead> Volume<Device> {
             return Err(Error::Bounds);
         }
         let (start, _) = entry_span(kind, first);
-        let (end, length) = entry_span(kind, last);
-        let mut bytes = vec![0u8; (end + length - start) as usize];
-        self.read_bytes(self.active_fat_offset() + start, &mut bytes)?;
+        let bytes = self.fat_bytes(self.active_fat_offset(), first, count)?;
         Ok((first..=last)
             .map(|cluster| {
                 let (at, _) = entry_span(kind, cluster);
@@ -149,8 +165,8 @@ impl<Device: BlockRead> Volume<Device> {
             .collect())
     }
 
-    /// Reads the whole active FAT.
-    pub(crate) fn scan_fat(&self) -> Result<FatScan> {
+    /// Reads the whole active FAT, and compares the copies in `others` with it.
+    pub(crate) fn scan_fat(&self, others: &[u8]) -> Result<FatScan> {
         let boot = self.boot();
         let end = boot.cluster_count + 2;
         let bytes = end as usize / 8 + 1;
@@ -159,21 +175,46 @@ impl<Device: BlockRead> Volume<Device> {
             leads_to_free: None,
             is_free: vec![0u8; bytes],
             uses: Uses::none(bytes),
+            disagree: Vec::new(),
         };
-        let mut cluster = 2u32;
-        while cluster < end {
-            let count = SCAN_ENTRIES.min(end - cluster);
-            for (at, value) in (cluster..).zip(self.fat_entries(cluster, count)?) {
-                match classify_fat_value(boot.kind, value, end - 1) {
+        let piece = if others.is_empty() {
+            SCAN_ENTRIES
+        } else {
+            COMPARE_ENTRIES
+        };
+        let mut first = 2u32;
+        while first < end {
+            let count = piece.min(end - first);
+            let table = self.fat_bytes(self.active_fat_offset(), first, count)?;
+            let (start, _) = entry_span(boot.kind, first);
+            // `first` is even, so it starts at a whole byte.
+            let value = |table: &[u8], cluster| {
+                let at = (entry_span(boot.kind, cluster).0 - start) as usize;
+                classify_fat_value(boot.kind, decode(boot.kind, table, at, cluster), end - 1)
+            };
+            for cluster in first..first + count {
+                match value(&table, cluster) {
                     FatValue::Free => {
                         scan.free += 1;
-                        scan.is_free[at as usize / 8] |= 1 << (at % 8);
+                        scan.is_free[cluster as usize / 8] |= 1 << (cluster % 8);
                     }
                     FatValue::Next(next) => scan.uses.add(next),
                     _ => {}
                 }
             }
-            cluster += count;
+            for copy in others {
+                let other = self.fat_bytes(self.fat_offset(*copy), first, count)?;
+                if other == table {
+                    continue;
+                }
+                for cluster in first..first + count {
+                    if value(&table, cluster) != value(&other, cluster) {
+                        scan.disagree.resize(bytes, 0);
+                        scan.disagree[cluster as usize / 8] |= 1 << (cluster % 8);
+                    }
+                }
+            }
+            first += count;
         }
         let used = scan.uses.low.iter().zip(&scan.uses.high);
         let both = scan.is_free.iter().zip(used);
@@ -344,21 +385,32 @@ impl<Device: BlockDevice> WriteVolume<Device> {
     /// [`Volume::free_clusters_in_use`] has something to say of. Also notes the
     /// clusters used more than once.
     pub(crate) fn scan_free(&mut self) -> Result<()> {
-        let mut scan = self.volume.scan_fat()?;
+        let active = self.volume.boot().active_fat;
+        let mut others = self.fat_copies.clone();
+        others.retain(|copy| *copy != active);
+        let mut scan = self.volume.scan_fat(&others)?;
         if let Some(why) = self.volume.free_clusters_in_use(&mut scan)? {
             return Err(Error::Dirty(why));
         }
-        let (held, count) = self.held_by_another_copy(&scan.is_free)?;
-        self.free = scan.free - count;
-        self.held = held;
+        let held = scan.is_free.iter().zip(&scan.disagree);
+        let held: u32 = held.map(|(free, other)| (free & other).count_ones()).sum();
+        self.free = scan.free - held;
+        self.disagree = scan.disagree;
         self.uses = scan.uses;
         Ok(())
     }
 
     /// Refuses the `chain` of a file or folder when something else uses one of
     /// its clusters too: changing or freeing it would harm the other. Two
-    /// chains that share clusters meet at one that is used more than once.
+    /// chains that share clusters meet at one that is used more than once. And
+    /// refuses it when the copies of the FAT disagree about one of its clusters,
+    /// because the rest of the chain may be another file's.
     pub(crate) fn unshared(&self, chain: &[u32]) -> Result<()> {
+        if !self.disagree.is_empty() && chain.iter().any(|cluster| self.is_held(*cluster)) {
+            return Err(Error::Invalid(
+                "the copies of the table disagree about its clusters; check and repair the volume",
+            ));
+        }
         let Some(last) = chain.last().filter(|_| self.uses.shared) else {
             return Ok(());
         };
@@ -375,52 +427,16 @@ impl<Device: BlockDevice> WriteVolume<Device> {
         Ok(())
     }
 
-    /// The clusters the active FAT calls free and another copy of it does not:
-    /// a bit for each, or nothing when there are none. The active copy may be
-    /// the damaged one, so they are not taken.
-    fn held_by_another_copy(&self, is_free: &[u8]) -> Result<(Vec<u8>, u32)> {
-        let boot = self.volume.boot();
-        let sector = u64::from(boot.bytes_per_sector);
-        let fat_bytes = u64::from(boot.sectors_per_fat) * sector;
-        let end = boot.cluster_count + 2;
-        let (mut held, mut count) = (Vec::new(), 0);
-        for copy in self.fat_copies.iter().filter(|at| **at != boot.active_fat) {
-            let base = u64::from(boot.reserved_sectors) * sector + u64::from(*copy) * fat_bytes;
-            let mut from = 2u32;
-            while from < end {
-                // An even cluster, so a piece starts at a whole byte.
-                let span = SCAN_ENTRIES.min(end - from);
-                let (start, _) = entry_span(boot.kind, from);
-                let (last, length) = entry_span(boot.kind, from + span - 1);
-                let mut here = vec![0u8; (last + length - start) as usize];
-                self.volume.read_bytes(base + start, &mut here)?;
-                for cluster in from..from + span {
-                    let (at, bit) = (cluster as usize / 8, 1 << (cluster % 8));
-                    if is_free[at] & bit == 0 {
-                        continue;
-                    }
-                    let (offset, _) = entry_span(boot.kind, cluster);
-                    let value = decode(boot.kind, &here, (offset - start) as usize, cluster);
-                    if value != 0 {
-                        held.resize(is_free.len(), 0);
-                        count += u32::from(held[at] & bit == 0);
-                        held[at] |= bit;
-                    }
-                }
-                from += span;
-            }
-        }
-        Ok((held, count))
-    }
-
+    /// Whether the copies of the FAT disagree about the cluster. The active
+    /// copy may be the wrong one, so such a cluster is not taken or changed.
     fn is_held(&self, cluster: u32) -> bool {
-        let bits = self.held.get(cluster as usize / 8);
+        let bits = self.disagree.get(cluster as usize / 8);
         bits.is_some_and(|bits| bits & (1 << (cluster % 8)) != 0)
     }
 
     /// [`unshared`](Self::unshared) for a folder that is not loaded.
     pub(crate) fn unshared_dir(&self, id: DirId) -> Result<()> {
-        if !self.uses.shared {
+        if !self.uses.shared && self.disagree.is_empty() {
             return Ok(());
         }
         // The fixed root has no chain.

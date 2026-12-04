@@ -145,7 +145,7 @@ impl<Device: BlockRead> VolumeAPI for Volume<Device> {
         }
         // What stops a write, as the writer itself asks it. A folder or file cut
         // short this way otherwise looks whole.
-        let broken = match self.scan_fat() {
+        let broken = match self.scan_fat(&[]) {
             Ok(mut scan) => match self.free_clusters_in_use(&mut scan) {
                 Ok(why) => why.map(|why| match scan.leads_to_free {
                     Some(cluster) => format!(

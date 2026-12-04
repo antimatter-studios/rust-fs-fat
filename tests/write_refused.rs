@@ -588,6 +588,99 @@ fn a_cluster_one_copy_of_the_table_calls_used_is_not_taken() {
     }
 }
 
+fn end_mark(kind: FatKind) -> u32 {
+    0x0FFF_FFFF >> (28 - bits(kind))
+}
+
+/// Keeps the second copy of the table as it is while `damage` changes both.
+fn in_the_first_copy(disk: &Disk, layout: &Layout, damage: impl FnOnce()) {
+    let at = layout.fat_offset(1) as u64;
+    let saved = disk.read(at, layout.fat_sectors * layout.sector);
+    damage();
+    disk.patch(at, &saved);
+}
+
+/// Two wrong entries in the first copy give the end of `/VIC` to `/LONG`:
+/// nothing is used twice, and only the second copy knows.
+#[test]
+fn a_chain_the_copies_of_the_table_disagree_about_is_not_changed() {
+    for kind in KINDS {
+        let (disk, layout) = sample(kind);
+        let mut volume = mount(&disk);
+        let file = volume.create_file("/VIC").unwrap();
+        volume.write(&file, 0, &[8; 1500]).unwrap();
+        let long = volume.stat("/LONG").unwrap().first_cluster;
+        let vic = volume.stat("/VIC").unwrap().first_cluster;
+        volume.unmount().unwrap();
+        in_the_first_copy(&disk, &layout, || {
+            layout.set_entry(&disk, long as usize + 1, vic + 1);
+            layout.set_entry(&disk, vic as usize, end_mark(kind));
+            // What `/LONG` loses is not free either.
+            layout.set_entry(&disk, long as usize + 2, end_mark(kind));
+        });
+        for path in ["/LONG", "/VIC"] {
+            refused(&disk, "unlink", |v| v.unlink(path));
+            for length in [0, 600, 1600] {
+                refused(&disk, "set the length", |v| {
+                    let file = v.open(path)?;
+                    v.truncate(&file, length)
+                });
+            }
+            refused(&disk, "write", |v| {
+                let file = v.open(path)?;
+                v.write(&file, 0, b"x").map(drop)
+            });
+        }
+        // Everything else still takes changes.
+        let mut volume = mount(&disk);
+        let file = volume.open("/KEPT").unwrap();
+        volume.write(&file, 0, &[9; 2000]).unwrap();
+        volume.rename("/LONG", "/MOVED").unwrap();
+        volume.unlink("/KEPT").unwrap();
+        volume.rmdir("/SUB").unwrap();
+        volume.unmount().unwrap();
+        let data = disk.read(layout.cluster_offset(vic as usize) as u64, 1500);
+        assert!(data == [8; 1500], "{kind:?}");
+    }
+}
+
+#[test]
+fn a_folder_the_copies_of_the_table_disagree_about_is_not_changed() {
+    for kind in KINDS {
+        let (disk, layout) = sample(kind);
+        mount(&disk).create_file("/SUB/IN").unwrap();
+        let sub = mount(&disk).stat("/SUB").unwrap().first_cluster;
+        in_the_first_copy(&disk, &layout, || {
+            layout.set_entry(&disk, sub as usize, sub + 1);
+            layout.set_entry(&disk, sub as usize + 1, end_mark(kind));
+        });
+        refused(&disk, "create", |v| v.create_file("/SUB/X").map(drop));
+        refused(&disk, "remove", |v| v.unlink("/SUB/IN"));
+        refused(&disk, "write", |v| {
+            let file = v.open("/SUB/IN")?;
+            v.write(&file, 0, b"x").map(drop)
+        });
+        refused(&disk, "move into it", |v| v.rename("/KEPT", "/SUB/X"));
+    }
+}
+
+/// Two marks for the end of a chain say the same.
+#[test]
+fn another_mark_for_the_end_is_no_disagreement() {
+    for kind in KINDS {
+        let (disk, layout) = sample(kind);
+        let first = mount(&disk).stat("/LONG").unwrap().first_cluster;
+        in_the_first_copy(&disk, &layout, || {
+            layout.set_entry(&disk, first as usize + 2, end_mark(kind) - 7);
+        });
+        let mut volume = mount(&disk);
+        let file = volume.open("/LONG").unwrap();
+        volume.write(&file, 0, b"x").unwrap();
+        volume.unlink("/LONG").unwrap();
+        volume.unmount().unwrap();
+    }
+}
+
 fn bits(kind: FatKind) -> u32 {
     match kind {
         FatKind::Fat12 => 12,

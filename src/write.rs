@@ -104,9 +104,9 @@ pub struct WriteVolume<Device: BlockDevice> {
     free: u32,
     /// How often each cluster is used, counted at mount and kept current.
     uses: alloc::Uses,
-    /// A bit for each cluster that only the active FAT calls free; empty when
+    /// A bit for each cluster the copies of the FAT disagree about; empty when
     /// there are none.
-    held: Vec<u8>,
+    disagree: Vec<u8>,
     /// Where the next allocation starts looking.
     next_free: u32,
     /// The FAT32 FSInfo sector, when the volume has a valid one.
@@ -200,7 +200,7 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             id: NEXT_VOLUME.fetch_add(1, Ordering::Relaxed),
             free: 0,
             uses: alloc::Uses::none(0),
-            held: Vec::new(),
+            disagree: Vec::new(),
             next_free: 2,
             fsinfo,
             slots: HashMap::new(),
