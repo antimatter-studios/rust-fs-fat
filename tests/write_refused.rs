@@ -3,6 +3,7 @@
 
 mod support;
 
+use fs_fat32::mkfs::{format_path, FormatOptions};
 use fs_fat32::write::WriteVolume;
 use fs_fat32::{Error, FatKind};
 use support::{image, Disk, Layout};
@@ -446,4 +447,33 @@ fn a_file_that_starts_at_the_root_directory_does_not_free_it() {
     let (disk, layout) = sample(FatKind::Fat32);
     set_first(&disk, &layout, 0, 2);
     refused(&disk, "remove", |v| v.unlink("/KEPT"));
+}
+
+fn format_options(size: Option<u64>, offset: u64) -> FormatOptions {
+    FormatOptions {
+        kind: Some(FatKind::Fat32),
+        sectors_per_cluster: Some(1),
+        size,
+        offset,
+        ..FormatOptions::default()
+    }
+}
+
+#[test]
+fn a_format_that_is_refused_does_not_make_or_grow_the_file() {
+    // Far too small for FAT32, and then an offset inside a sector.
+    for (size, offset) in [(4 << 20, 0), (64 << 20, 100)] {
+        let options = format_options(Some(size), offset);
+        let (disk, _) = sample(FatKind::Fat12);
+        let before = disk.snapshot();
+        format_path(disk.path(), &options).expect_err("refused");
+        let now = std::fs::metadata(disk.path()).unwrap().len();
+        assert_eq!(now, before.len(), "the old image has grown");
+        disk.assert_same(&before, "a refused format");
+        let new = disk.path().with_extension("new");
+        format_path(&new, &options).expect_err("refused");
+        let made = new.exists();
+        let _ = std::fs::remove_file(&new);
+        assert!(!made, "a file was made");
+    }
 }

@@ -556,35 +556,7 @@ pub fn format(device: &dyn BlockDevice, options: &FormatOptions) -> Result<Layou
     if !device.is_writable() {
         return Err(Error::Device(fs_core::Error::ReadOnly));
     }
-    if !options
-        .offset
-        .is_multiple_of(u64::from(options.bytes_per_sector))
-    {
-        return Err(Error::Invalid(
-            "the volume offset must be a multiple of the sector size",
-        ));
-    }
-    let available = device
-        .size_bytes()
-        .checked_sub(options.offset)
-        .ok_or(Error::Invalid("the volume offset is beyond the device"))?;
-    let volume_bytes = options.size.unwrap_or(available);
-    if volume_bytes > available {
-        return Err(Error::Invalid("the volume is larger than the device"));
-    }
-    let layout = plan(volume_bytes, options)?;
-    // The reader's own rules must agree with what is about to be written.
-    let boot = boot_sector(&layout);
-    let parsed = BootSector::parse(&boot)?;
-    if !parsed.signature_ok
-        || parsed.kind != layout.kind
-        || parsed.cluster_count != layout.cluster_count
-        || parsed.first_data_sector != layout.first_data_sector
-    {
-        return Err(Error::Invalid(
-            "the planned layout does not read back as itself",
-        ));
-    }
+    let (layout, boot) = checked(device.size_bytes(), options)?;
 
     let sector = u64::from(layout.bytes_per_sector);
     let start = options.offset;
@@ -640,6 +612,40 @@ pub fn format(device: &dyn BlockDevice, options: &FormatOptions) -> Result<Layou
     Ok(layout)
 }
 
+/// The layout and boot sector of a format on a target of `size` bytes, or why
+/// it is refused. Nothing is changed.
+fn checked(size: u64, options: &FormatOptions) -> Result<(Layout, Vec<u8>)> {
+    if !options
+        .offset
+        .is_multiple_of(u64::from(options.bytes_per_sector))
+    {
+        return Err(Error::Invalid(
+            "the volume offset must be a multiple of the sector size",
+        ));
+    }
+    let available = size
+        .checked_sub(options.offset)
+        .ok_or(Error::Invalid("the volume offset is beyond the device"))?;
+    let volume_bytes = options.size.unwrap_or(available);
+    if volume_bytes > available {
+        return Err(Error::Invalid("the volume is larger than the device"));
+    }
+    let layout = plan(volume_bytes, options)?;
+    // The reader's own rules must agree with what is about to be written.
+    let boot = boot_sector(&layout);
+    let parsed = BootSector::parse(&boot)?;
+    if !parsed.signature_ok
+        || parsed.kind != layout.kind
+        || parsed.cluster_count != layout.cluster_count
+        || parsed.first_data_sector != layout.first_data_sector
+    {
+        return Err(Error::Invalid(
+            "the planned layout does not read back as itself",
+        ));
+    }
+    Ok((layout, boot))
+}
+
 /// Formats an image file or device node at `path`.
 ///
 /// A file that does not exist is created and given `options.size` bytes (plus
@@ -667,6 +673,10 @@ pub fn format_path(path: &Path, options: &FormatOptions) -> Result<Layout> {
         None if exists => None,
         None => return Err(Error::Invalid("a new image file needs a size")),
     };
+    // Before a file is made or grown for it.
+    if let Some(wanted) = wanted {
+        checked(wanted, options)?;
+    }
     let end = wanted.unwrap_or(u64::MAX);
     // A new file has its size once it is claimed, and an old one is grown then.
     let claimed = if exists {
