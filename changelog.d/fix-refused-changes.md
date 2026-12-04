@@ -8,3 +8,4 @@
 - Removing a file that leads to a cluster marked bad no longer makes that cluster free.
 - **A change to a file or folder no longer harms another one that uses the same clusters.** Writing, shortening or removing such a file or folder is refused, as is any change inside such a folder; the file can still be renamed, and everything else on the volume still takes changes.
 - `format_path` that refuses its options no longer makes a new file or grows an old one first.
+- A device whose blocks are larger than the sectors asked for keeps its old volume: the format is refused before it writes. With sectors as large as the blocks, the format now works.

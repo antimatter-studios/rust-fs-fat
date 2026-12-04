@@ -3,7 +3,8 @@
 
 mod support;
 
-use fs_fat32::mkfs::{format_path, FormatOptions};
+use fs_core::BlockRead;
+use fs_fat32::mkfs::{format, format_path, FormatOptions};
 use fs_fat32::write::WriteVolume;
 use fs_fat32::{Error, FatKind};
 use support::{image, Disk, Layout};
@@ -476,4 +477,60 @@ fn a_format_that_is_refused_does_not_make_or_grow_the_file() {
         let _ = std::fs::remove_file(&new);
         assert!(!made, "a file was made");
     }
+}
+
+/// A device that only takes transfers of whole 4096-byte blocks.
+struct BigBlocks(Disk);
+
+impl BigBlocks {
+    fn takes(&self, offset: u64, length: usize) -> fs_core::Result<()> {
+        if !offset.is_multiple_of(4096) || !length.is_multiple_of(4096) {
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput).into());
+        }
+        Ok(())
+    }
+}
+
+impl BlockRead for BigBlocks {
+    fn read_at(&self, offset: u64, output: &mut [u8]) -> fs_core::Result<()> {
+        self.takes(offset, output.len())?;
+        self.0.read_at(offset, output)
+    }
+
+    fn size_bytes(&self) -> u64 {
+        self.0.len()
+    }
+}
+
+impl fs_core::BlockDevice for BigBlocks {
+    fn write_at(&self, offset: u64, data: &[u8]) -> fs_core::Result<()> {
+        self.takes(offset, data.len())?;
+        self.0.write_at(offset, data)
+    }
+
+    fn flush(&self) -> fs_core::Result<()> {
+        Ok(())
+    }
+
+    fn is_writable(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_format_the_blocks_of_the_device_cannot_take_keeps_the_old_volume() {
+    let disk = Disk::zeroed(64 << 20);
+    format(&disk, &format_options(None, 0)).unwrap();
+    let before = disk.snapshot();
+    let device = BigBlocks(disk.clone());
+    format(&device, &format_options(None, 0)).expect_err("refused");
+    disk.assert_same(&before, "a refused format");
+    // Sectors as large as the blocks are taken.
+    let big = FormatOptions {
+        kind: None,
+        bytes_per_sector: 4096,
+        label: Some("BIG".into()),
+        ..format_options(None, 0)
+    };
+    format(&device, &big).unwrap();
 }

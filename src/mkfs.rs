@@ -560,6 +560,16 @@ pub fn format(device: &dyn BlockDevice, options: &FormatOptions) -> Result<Layou
 
     let sector = u64::from(layout.bytes_per_sector);
     let start = options.offset;
+    // A device whose blocks are larger than the sector takes no single sector.
+    // It says so here, before the old volume is gone.
+    let probe = device.read_at(start + sector, &mut vec![0; sector as usize]);
+    if let Err(fs_core::Error::Io(error)) = probe {
+        if error.kind() == std::io::ErrorKind::InvalidInput {
+            return Err(Error::Invalid(
+                "the device's blocks are larger than the sector size",
+            ));
+        }
+    }
     let write = |at: u64, bytes: &[u8]| -> Result<()> {
         device.write_at(start + at, bytes)?;
         Ok(())
@@ -589,7 +599,9 @@ pub fn format(device: &dyn BlockDevice, options: &FormatOptions) -> Result<Layou
         write(2 * sector, &trailer)?;
         write(u64::from(BACKUP_SECTOR + 2) * sector, &trailer)?;
     }
-    let head = fat_head(&layout);
+    // Whole sectors: a device may take nothing smaller.
+    let mut head = fat_head(&layout);
+    head.resize(sector as usize, 0);
     for copy in 0..u64::from(layout.fat_count) {
         let fat = (u64::from(layout.reserved_sectors) + copy * u64::from(layout.sectors_per_fat))
             * sector;
@@ -606,7 +618,9 @@ pub fn format(device: &dyn BlockDevice, options: &FormatOptions) -> Result<Layou
     };
     zero(root_start, root_length)?;
     if layout.has_label {
-        write(root_start, &label_entry(&layout))?;
+        let mut label = label_entry(&layout).to_vec();
+        label.resize(sector as usize, 0);
+        write(root_start, &label)?;
     }
     device.flush()?;
     Ok(layout)
