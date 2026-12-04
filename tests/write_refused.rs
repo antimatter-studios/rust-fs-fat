@@ -226,3 +226,24 @@ fn a_folder_without_a_cluster_is_not_half_moved() {
         }
     }
 }
+
+/// The second slot of a folder that lost its `..` is another file's entry.
+#[test]
+fn a_move_does_not_write_over_an_entry_that_is_not_dotdot() {
+    for kind in KINDS {
+        let (disk, layout) = sample(kind);
+        let mut volume = mount(&disk);
+        volume.mkdir("/DEST").unwrap();
+        let sub = volume.stat("/SUB").unwrap().first_cluster as usize;
+        volume.unmount().unwrap();
+        let mut entry = disk.read(root_at(&layout), 32);
+        entry[..5].copy_from_slice(b"INSUB");
+        // No cluster and no bytes: an empty file.
+        entry[20..22].fill(0);
+        entry[26..32].fill(0);
+        disk.patch(layout.cluster_offset(sub) as u64 + 32, &entry);
+        refused(&disk, "a move of a folder without ..", |v| {
+            v.rename("/SUB", "/DEST/SUB")
+        });
+    }
+}

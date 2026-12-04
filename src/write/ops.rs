@@ -657,8 +657,14 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             return Err(Error::VolumeFull);
         }
         // Where a moved directory's `..` is, found before anything changes.
+        let mut dotdot = [0u8; 32];
         let dotdot_at = if entry.is_dir() && !same_dir {
-            Some(self.volume.cluster_offset(entry.first_cluster(kind))? + 32)
+            let offset = self.volume.cluster_offset(entry.first_cluster(kind))? + 32;
+            self.volume.read_bytes(offset, &mut dotdot)?;
+            if dotdot[..11] != *b"..         " || dotdot[11] & ATTR_DIRECTORY == 0 {
+                return Err(Error::Invalid("the directory has no '..' entry"));
+            }
+            Some(offset)
         } else {
             None
         };
@@ -672,8 +678,6 @@ impl<Device: BlockDevice> WriteVolume<Device> {
             } else {
                 target_stream.id.0
             };
-            let mut dotdot = [0u8; 32];
-            self.volume.read_bytes(offset, &mut dotdot)?;
             dotdot[26..28].copy_from_slice(&(parent as u16).to_le_bytes());
             if kind == FatKind::Fat32 {
                 dotdot[20..22].copy_from_slice(&((parent >> 16) as u16).to_le_bytes());
