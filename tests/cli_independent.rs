@@ -9,9 +9,8 @@
 //! `chore test:oracle` provides them in the Linux test VM.
 #![cfg(all(feature = "cli", feature = "oracle"))]
 
-mod common;
-#[path = "common/process.rs"]
-mod process;
+use crate::common;
+use crate::process;
 
 use common::{assert_unwritten, fixtures, fsck_exit, image, oracle_output, records, snapshot};
 use process::{fs, lines, ok, run};

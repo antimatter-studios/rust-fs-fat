@@ -18,7 +18,7 @@
 //! What the kernel, `fsck.fat` and mtools say about volumes they made is
 //! checked in `tests/layers_oracle.rs`.
 
-mod support;
+use crate::support;
 
 use fs_core::layers::conformance::salvage::{
     run_sources, DamagedSource, Evidence, Overlay, SourceDriver,

@@ -1,7 +1,7 @@
 //! A volume on which a chain leads to a free cluster takes no writes: the
 //! free cluster could be given to another file, and then both would use it.
 
-mod support;
+use crate::support;
 
 use fs_core::layers::VolumeAPI;
 use fs_fat32::write::WriteVolume;

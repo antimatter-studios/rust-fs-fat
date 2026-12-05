@@ -14,7 +14,7 @@
 //! skips) when they cannot run: `chore test:oracle`.
 #![cfg(feature = "oracle")]
 
-mod common;
+use crate::common;
 
 use common::{fixtures, fsck_exit, image, records};
 use fs_core::layers::conformance::{

@@ -13,6 +13,7 @@
 #![allow(deprecated)]
 #![cfg(feature = "oracle")]
 
+use crate::common;
 use fs_core::{FileDevice, ReadOnlyDevice};
 use fs_fat32::directory::{parse_directory, scan_directory, DirectoryEntry};
 use fs_fat32::file::FileAPI;
@@ -20,7 +21,6 @@ use fs_fat32::primitives::FatValue;
 use fs_fat32::volume::{open_path, open_raw_device, Volume, VolumeAPI};
 use fs_fat32::write::open_writable_path;
 use fs_fat32::{BootWarning, FatKind};
-mod common;
 
 use common::{assert_unwritten, fixtures, fsck_exit, image, records, snapshot, text};
 use std::collections::BTreeMap;

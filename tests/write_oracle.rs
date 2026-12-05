@@ -17,10 +17,10 @@
 //! skips) when they cannot run.
 #![cfg(feature = "oracle")]
 
-mod common;
-mod oracle;
+use crate::common;
+use crate::oracle;
 
-use common::files::{self, copy_image};
+use common::files::copy_image;
 use oracle::scenario::{kind_name, mount, options, pattern, scenario, view, View, MIB};
 
 use fs_fat32::mkfs::format_path;

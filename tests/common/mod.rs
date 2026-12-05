@@ -5,7 +5,7 @@
 #![cfg(feature = "oracle")]
 #![allow(dead_code)]
 
-pub mod files;
+pub(crate) use crate::files;
 
 use fs_core::test_support::FileVolume;
 use std::collections::BTreeMap;

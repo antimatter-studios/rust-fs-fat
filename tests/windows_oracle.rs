@@ -14,10 +14,9 @@
 //! the host is `$FSWTH_HOST` (default `fswth-local`).
 #![cfg(feature = "windows-oracle")]
 
-mod oracle;
+use crate::oracle;
 
-#[path = "common/files.rs"]
-mod files;
+use crate::files;
 
 use files::{copy_image, patch_at, read_at};
 use fs_fat32::mkfs::format_path;

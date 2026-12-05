@@ -1,7 +1,7 @@
 //! A change that is refused leaves the volume byte for byte as it was, and no
 //! change harms another file. The whole image is compared, on disk.
 
-mod support;
+use crate::support;
 
 use fs_core::BlockRead;
 use fs_fat32::mkfs::{format, format_path, FormatOptions};

@@ -4,7 +4,7 @@
 // which stay one release as deprecated wrappers; it moves to `fs_core::layers` then.
 #![allow(deprecated)]
 
-mod support;
+use crate::support;
 
 use fs_core::BlockRead;
 use fs_fat32::volume::VolumeAPI;
