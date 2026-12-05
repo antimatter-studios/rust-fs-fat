@@ -8,10 +8,7 @@
 //! feature and FAILS (never skips) when they cannot run.
 #![cfg(feature = "oracle")]
 
-mod oracle;
-
-#[path = "common/files.rs"]
-mod files;
+use crate::oracle;
 
 use fs_fat32::mkfs::{format_path, plan, FormatOptions, Layout};
 use fs_fat32::FatKind;

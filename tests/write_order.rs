@@ -1,6 +1,6 @@
 //! Where a change to a FAT chain stops, no FAT copy links to a free cluster.
 
-mod support;
+use crate::support;
 
 use fs_fat32::mkfs::{format, FormatOptions};
 use fs_fat32::write::WriteVolume;

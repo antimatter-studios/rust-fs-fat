@@ -2,7 +2,7 @@
 //! by an independent structural check of the bytes (`support::check`), which
 //! parses the volume without the driver. The volumes are image files on disk.
 
-mod support;
+use crate::support;
 
 use fs_core::{FileDevice, SliceReader};
 use fs_fat32::mkfs::{format, FormatOptions};

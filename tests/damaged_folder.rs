@@ -2,7 +2,7 @@
 //! leave it, still lists what it held; the damage is said and writing to the
 //! folder is refused.
 
-mod support;
+use crate::support;
 
 use fs_core::layers::{FileAPI, HealthState, VolumeAPI};
 use fs_fat32::mkfs::{format, FormatOptions};

@@ -5,8 +5,7 @@
 
 pub mod check;
 
-#[path = "../common/files.rs"]
-mod files;
+use crate::files;
 
 use fs_core::test_support::{FileVolume, CHUNK};
 use fs_core::{BlockDevice, BlockRead, Error as CoreError, FileDevice, Result as CoreResult};

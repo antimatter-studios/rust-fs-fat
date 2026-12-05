@@ -43,6 +43,9 @@ jobs:
       # Every test keeps its disk images in files, never in memory.
       - name: Disk images stay on disk
         run: bash scripts/check-images-on-disk.sh
+      # Every tests/*.rs is a module of the one test program, tests/main.rs.
+      - name: Every test file is compiled
+        run: bash scripts/check-test-modules.sh
       - name: Lint
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Lint the command-line tool

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.95"
 license = "MIT"
+autotests = false
 description = "FAT12, FAT16 and FAT32 filesystem driver, read-only unless mounted for writing"
 repository = "https://github.com/antimatter-studios/rust-fs-fat"
 
@@ -86,26 +87,21 @@ oracle = []
 # VM cannot be reached.
 windows-oracle = []
 
+# EVERY INTEGRATION TEST IS ONE TEST PROGRAM (rust-fs-core#544): tests/main.rs
+# declares each tests/*.rs as a module, so the tests link once, not once per
+# file. A file that needs a feature (oracle, windows-oracle, cli) gates itself
+# with #![cfg(...)]. scripts/check-test-modules.sh fails when a tests/*.rs is
+# not declared in tests/main.rs, since autotests = false would skip it silently.
 [[test]]
-name = "independent_validation"
-required-features = ["oracle"]
+name = "main"
+path = "tests/main.rs"
 
-# The three layers (fs_core::layers) over the same independent images.
+# THE ONE EXCEPTION: this test replaces the global allocator to measure the
+# most memory a mount holds, so it needs a process of its own. In tests/main.rs
+# every other test would allocate beside it and spoil the measurement.
 [[test]]
-name = "layers_oracle"
-required-features = ["oracle"]
-
-# The tool run as a process: against hand-built volumes everywhere, and, with
-# `oracle`, against the images mkfs.fat, the kernel and mtools produced.
-[[test]]
-name = "cli"
-path = "tests/cli.rs"
-required-features = ["cli"]
-
-[[test]]
-name = "cli_independent"
-path = "tests/cli_independent.rs"
-required-features = ["cli", "oracle"]
+name = "write_shared_memory"
+path = "tests/write_shared_memory.rs"
 
 # CI compiles each integration test in this profile. Debug info dominates
 # those executables; assertions and overflow checks remain enabled.

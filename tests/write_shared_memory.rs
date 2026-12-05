@@ -1,5 +1,8 @@
 //! A damaged table that shares half its clusters does not fill the memory.
 
+// support/mod.rs reaches its file helpers as `crate::files`, as in tests/main.rs.
+#[path = "common/files.rs"]
+mod files;
 mod support;
 
 use fs_fat32::mkfs::{format, FormatOptions};

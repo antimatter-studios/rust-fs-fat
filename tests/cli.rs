@@ -12,11 +12,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[path = "common/process.rs"]
-mod process;
+use crate::process;
 
-#[path = "common/files.rs"]
-mod files;
+use crate::files;
 
 use files::{copy_of, patch_at, same_file, write_sparse};
 use process::{fs, lines, ok, run};
