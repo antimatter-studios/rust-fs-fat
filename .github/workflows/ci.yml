@@ -1,9 +1,28 @@
 name: CI
 
 on:
+  # A push runs CI for main and for a tag, not for every branch (#132's
+  # lesson, rust-fs-ext4). A branch push that is the head of a pull request
+  # ran the same tree twice: the branch run and the pull request run were
+  # the same jobs on the same commit, and the second took a runner nothing
+  # else needed. This repository was the family's largest cost here, because
+  # it ran on every branch push and again on the pull request: 32 min and
+  # 9 GB a day in the 2026-12-02..03 job records, all of it a tree that
+  # the pull request ran anyway.
   push:
+    branches: [main]
+    tags: ['v*']
+  # NO BRANCH FILTER ON PULL REQUESTS (#132). With `branches: [main]` a
+  # pull request based on anything else ran no CI at all -- and still
+  # collected its review-bot ticks, so it read as verified. This
+  # repository stacks pull requests routinely, a fix branched off a fix
+  # that has not merged yet, which is exactly the case that got nothing.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  # A full run of any branch on request: for a stack layer whose pull
+  # request ran the quick plan, and for a branch whose first push predates
+  # the commit being looked at.
+  workflow_dispatch:
 
 permissions:
   contents: read
