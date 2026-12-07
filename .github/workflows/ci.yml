@@ -48,6 +48,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  CI_APT_WRAPPER: sudo
+
 jobs:
   # The Linux test and CLI each reserve a runner from the same gate job.
   linux-gate:
@@ -78,7 +81,7 @@ jobs:
           persist-credentials: false
       - name: C toolchain for the gated runner
         if: runner.os == 'Linux'
-        run: bash scripts/ci-ensure-build-essential.sh
+        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
           toolchain: 1.95.0
@@ -130,7 +133,7 @@ jobs:
           persist-credentials: false
       - name: C toolchain for the gated runner
         if: runner.os == 'Linux'
-        run: bash scripts/ci-ensure-build-essential.sh
+        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
           toolchain: 1.95.0
@@ -203,7 +206,7 @@ jobs:
           persist-credentials: false
           path: fs-linux-test-harness
       - name: C toolchain for the gated runner
-        run: bash scripts/ci-ensure-build-essential.sh
+        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
           toolchain: 1.95.0
@@ -280,19 +283,15 @@ jobs:
           path: rust-fs-core
       - name: C toolchain for the gated runner
         working-directory: rust-fs-fat
-        run: bash scripts/ci-ensure-build-essential.sh
+        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
           toolchain: 1.95.0
       - name: Stock runner tools
         run: |
           if ! command -v jq >/dev/null || ! command -v python3 >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq jq python3
+            bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" jq python3
           fi
-      - name: Check C toolchain setup
-        working-directory: rust-fs-fat
-        run: bash tests/scripts/ci-ensure-build-essential.sh
       - name: Check the draft switch (a draft takes no runner; ready for review starts the pipeline)
         working-directory: rust-fs-fat
         run: bash tests/scripts/ci-draft-switch.sh
