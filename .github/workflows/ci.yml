@@ -49,6 +49,7 @@ jobs:
         run: runner-gate pick linux-x64 cli
 
   test-linux:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Rust on ubuntu-latest
     needs: [linux-gate]
     runs-on: ${{ needs.linux-gate.outputs.test-runner }}
@@ -227,6 +228,7 @@ jobs:
   # exactly that layout. This repository is checked out beside rust-fs-core
   # because package-cli runs in place from there, at the tag release.yml pins.
   cli:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: cli (the installed tool, on PATH, and its tarball)
     needs: linux-gate
     runs-on: ${{ needs.linux-gate.outputs.cli-runner }}
