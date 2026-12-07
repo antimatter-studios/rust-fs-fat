@@ -17,8 +17,14 @@ on:
   # collected its review-bot ticks, so it read as verified. This
   # repository stacks pull requests routinely, a fix branched off a fix
   # that has not merged yet, which is exactly the case that got nothing.
+  # `converted_to_draft` is listed because GitHub starts a run of its own
+  # for that event and none other. Every job below is false on a draft, so
+  # that run skips every one of them -- and the concurrency block's
+  # `cancel-in-progress` is what then cancels the pipeline the same pull
+  # request had already started, which is the point of the event being
+  # listed.
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   # A full run of any branch on request: for a stack layer whose pull
   # request ran the quick plan, and for a branch whose first push predates
   # the commit being looked at.
