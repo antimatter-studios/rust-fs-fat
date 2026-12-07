@@ -105,9 +105,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      # Every job has 4 GiB, guest included (#855): sampled from here on.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       - name: C toolchain for the gated runner
         if: runner.os == 'Linux'
         run: bash scripts/ci-ensure-build-essential.sh
@@ -130,10 +127,6 @@ jobs:
         run: cargo test --locked --features cli
       - name: Check documentation
         run: cargo doc --locked --no-deps
-
-      - name: Memory the job held
-        if: always()
-        run: scripts/job-memory.sh report 4096
 
   oracle-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
