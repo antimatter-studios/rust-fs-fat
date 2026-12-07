@@ -18,6 +18,70 @@ lifecycle:
     - '[ ! -x ../fs-linux-test-harness/scripts/vm.sh ] || ../fs-linux-test-harness/scripts/vm.sh reap'
 
 tasks:
+  # THE TEST CONTRACT, WHICH THIS REPOSITORY HAD NOT TAKEN. rust-fs-ext4's
+  # chores.yml owns it and the other drivers copied it; fat is the youngest
+  # and had only `test`, one `cargo test`, and no `lint` at all -- so a
+  # developer could not reproduce the gate the pull request runs.
+  #
+  # Each tier is run through rust-fs-core's tier.sh, which keeps the WHOLE
+  # run in tmp/logs/<tier>.log and prints ONE verdict line, and fails a tier
+  # that prints more than its MEASURED budget. test-floor.sh fails a tier
+  # that RAN fewer tests than its floor: 0 passed exits 0, so a tier that
+  # selected nothing is otherwise as green as one that ran everything.
+  #
+  # NOTHING SKIPS. A missing tool, fixture or VM fails the test that needed
+  # it, naming the task that provides it.
+  #
+  # THE BUDGETS WERE MEASURED on 2026-12-07 with the tier commands below
+  # (`cargo test` printed 236 lines / 18,185 bytes for the unit tier); CI's
+  # absolute paths are longer, so each leaves about a third of headroom.
+  # The floors are the counts those runs printed. A budget or floor only
+  # ever moves when a run measured it.
+  test:unit:
+    desc: 'Tests that need no tool, no fixture and no VM: the library, the binaries, and every tests/*.rs that reaches none of them'
+    # --refuse-ignored: an `#[ignore]` takes a test out of the tier while
+    # the summary still reads as a pass.
+    cmds:
+      - 'bash ../rust-fs-core/scripts/tier.sh --refuse-ignored test:unit unit 330 25000 -- cargo test --locked'
+      - 'bash ../rust-fs-core/scripts/test-floor.sh unit 200'
+
+  test:scripts:
+    desc: 'The checks that read the tree rather than the machine: every disk image on disk, every test file compiled, and the workflow guards'
+    # No floor: these print a PASS line per check rather than cargo's
+    # result lines, so a count here would read zero for a tier that ran
+    # everything (rust-fs-ext4's `scripts` says the same).
+    #
+    # A LITERAL BLOCK, not one quoted line: YAML folds a multi-line quoted
+    # scalar into spaces, and `set -euo pipefail bash scripts/...` is then
+    # one `set` call that runs nothing and exits 0 -- a tier that reads as
+    # green because its commands never ran.
+    cmds:
+      - |
+        set -eu
+        bash ../rust-fs-core/scripts/tier.sh --refuse-ignored test:scripts scripts 30 2000 -- bash -c '
+          set -eu
+          bash scripts/check-images-on-disk.sh
+          bash scripts/check-test-modules.sh
+          for t in tests/scripts/*.sh; do
+            echo "== $t"
+            bash "$t"
+          done
+        '
+
+  lint:
+    desc: Formatting and clippy, exactly as CI runs them
+    # `--locked` is not decoration: it makes the build fail rather than
+    # silently update Cargo.lock, which is what keeps a local gate and CI
+    # checking the same dependency versions.
+    #
+    # Both clippy lines CI runs, in the one job that needs no fixture:
+    # the library without the CLI, then the tool that requires it, since
+    # clippy leaves out a target whose features are off.
+    cmds:
+      - cargo fmt --all -- --check
+      - cargo clippy --locked --all-targets -- -D warnings
+      - cargo clippy --locked --all-targets --features cli -- -D warnings
+
   test:
     desc: The VM-free unit tests
     cmds:
@@ -27,9 +91,21 @@ tasks:
     desc: "Independent validation: mkfs.fat, fsck.fat, mtools and the kernel's vfat driver check the driver and the formatter, in the Linux test VM (sibling ../fs-linux-test-harness at its latest tag, as in CI)"
     # `up` boots the shared guest and applies scripts/vm-setup.sh; the session
     # then detaches when cargo ends, however it ends, leaving the guest up.
+    #
+    # BUDGET AND FLOOR MEASURED IN CI, not here: the tools live in the guest,
+    # and this machine cannot run them. Run 47738688664's `Independent
+    # oracles` job printed 307 lines / 23,106 bytes and 261 tests (71 + 6 +
+    # 182 + 1 + 1), so the budget leaves about a third of headroom for a
+    # longer path and the floor is the count about 94% of the way to what ran.
     cmds:
-      - ../fs-linux-test-harness/scripts/vm.sh up
-      - ../fs-linux-test-harness/scripts/vm.sh session bash scripts/test-oracle.sh
+      - |
+        set -eu
+        bash ../rust-fs-core/scripts/tier.sh --refuse-ignored test:oracle oracle 450 34000 -- bash -c '
+          set -eu
+          ../fs-linux-test-harness/scripts/vm.sh up
+          ../fs-linux-test-harness/scripts/vm.sh session bash scripts/test-oracle.sh
+        '
+      - 'bash ../rust-fs-core/scripts/test-floor.sh oracle 245'
 
   test:windows:
     desc: "Windows' own chkdsk and file listing over volumes the driver wrote, in the Windows test VM of fs-windows-test-harness (not run in CI)"
