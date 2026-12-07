@@ -86,9 +86,21 @@ tasks:
     desc: "Independent validation: mkfs.fat, fsck.fat, mtools and the kernel's vfat driver check the driver and the formatter, in the Linux test VM (sibling ../fs-linux-test-harness, v0.12.0 as in CI)"
     # `up` boots the shared guest and applies scripts/vm-setup.sh; the session
     # then detaches when cargo ends, however it ends, leaving the guest up.
+    #
+    # BUDGET AND FLOOR MEASURED IN CI, not here: the tools live in the guest,
+    # and this machine cannot run them. Run 47738688664's `Independent
+    # oracles` job printed 307 lines / 23,106 bytes and 261 tests (71 + 6 +
+    # 182 + 1 + 1), so the budget leaves about a third of headroom for a
+    # longer path and the floor is the count about 94% of the way to what ran.
     cmds:
-      - ../fs-linux-test-harness/scripts/vm.sh up
-      - ../fs-linux-test-harness/scripts/vm.sh session bash scripts/test-oracle.sh
+      - |
+        set -eu
+        bash ../rust-fs-core/scripts/tier.sh --refuse-ignored test:oracle oracle 450 34000 -- bash -c '
+          set -eu
+          ../fs-linux-test-harness/scripts/vm.sh up
+          ../fs-linux-test-harness/scripts/vm.sh session bash scripts/test-oracle.sh
+        '
+      - 'bash ../rust-fs-core/scripts/test-floor.sh oracle 245'
 
   test:windows:
     desc: "Windows' own chkdsk and file listing over volumes the driver wrote, in the Windows test VM of fs-windows-test-harness (not run in CI)"
