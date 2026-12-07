@@ -50,6 +50,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # Every job has 4 GiB, guest included (#855): sampled from here on.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: C toolchain for the gated runner
         if: runner.os == 'Linux'
         run: bash scripts/ci-ensure-build-essential.sh
@@ -79,6 +82,10 @@ jobs:
       - name: Check documentation
         run: cargo doc --locked --no-deps
 
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
+
   test-macos-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
@@ -98,6 +105,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # Every job has 4 GiB, guest included (#855): sampled from here on.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: C toolchain for the gated runner
         if: runner.os == 'Linux'
         run: bash scripts/ci-ensure-build-essential.sh
@@ -120,6 +130,10 @@ jobs:
         run: cargo test --locked --features cli
       - name: Check documentation
         run: cargo doc --locked --no-deps
+
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
 
   oracle-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -165,6 +179,10 @@ jobs:
           ref: v0.12.0
           persist-credentials: false
           path: fs-linux-test-harness
+      # Every job has 4 GiB, guest included (#855): sampled from here on.
+      - name: Sample the memory the job holds
+        working-directory: .
+        run: bash rust-fs-fat/scripts/job-memory.sh start
       - name: C toolchain for the gated runner
         run: bash scripts/ci-ensure-build-essential.sh
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
@@ -210,6 +228,11 @@ jobs:
             rust-fs-fat/.vm-share/fat-write/*/tools.txt
           if-no-files-found: ignore
 
+      - name: Memory the job held
+        if: always()
+        working-directory: .
+        run: bash rust-fs-fat/scripts/job-memory.sh report 4096
+
   # THE COMMAND-LINE TOOL AS INSTALLED, and the release tarball built from it,
   # as in rust-fs-ntfs and rust-fs-exfat. `scripts/cli-install.sh` builds the
   # multi-call binary in release mode and stages it under every name it answers
@@ -236,6 +259,10 @@ jobs:
           ref: v0.4.5
           persist-credentials: false
           path: rust-fs-core
+      # Every job has 4 GiB, guest included (#855): sampled from here on.
+      - name: Sample the memory the job holds
+        working-directory: .
+        run: bash rust-fs-fat/scripts/job-memory.sh start
       - name: C toolchain for the gated runner
         working-directory: rust-fs-fat
         run: bash scripts/ci-ensure-build-essential.sh
@@ -273,3 +300,8 @@ jobs:
           cd tmp/package
           tarball="$(bash ../../../rust-fs-core/scripts/package-cli.sh "$version" linux-x86_64 ../../target/release | tail -n 1)"
           tar -tzvf "$tarball"
+
+      - name: Memory the job held
+        if: always()
+        working-directory: .
+        run: bash rust-fs-fat/scripts/job-memory.sh report 4096
