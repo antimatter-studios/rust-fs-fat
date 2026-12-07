@@ -1,4 +1,9 @@
 version: "3"
+# A FLOOR, NOT A PIN. The step that installs chore gets the newest release of
+# it and checks it against that release's checksums; this is the oldest
+# version the tasks below work with, refused rather than run when older.
+# Raise it when a task starts using something newer, and never write the
+# installer's version here.
 chore_min_version: 0.6.0
 
 # The Linux test VM's tasks, as `chore vm:<task>` (vm:up, vm:run, vm:down ...).
