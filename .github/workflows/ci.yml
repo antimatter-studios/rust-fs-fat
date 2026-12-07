@@ -30,6 +30,18 @@ on:
   # the commit being looked at.
   workflow_dispatch:
 
+# A superseded push cancels the run it replaces: the group is the pull
+# request, so the next push to it cancels the run this one started instead
+# of leaving both to finish against the same branch. Every run that is not
+# a pull request has a group of its own (a main push or a tag is its SHA),
+# and cancel-in-progress is false there, so no push of those is cancelled.
+# The run that converting to draft starts skips every job here, and this
+# block is what actually stops the pipeline the pull request had already
+# started.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
