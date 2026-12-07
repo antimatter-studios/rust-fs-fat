@@ -15,7 +15,6 @@ workflows = Path(sys.argv[1])
 helper = "scripts/ci-ensure-build-essential.sh"
 affected = {
     "ci.yml": ("test-linux", "test-macos", "oracle", "cli"),
-    "release.yml": ("test",),
 }
 errors = []
 for filename, expected_jobs in affected.items():

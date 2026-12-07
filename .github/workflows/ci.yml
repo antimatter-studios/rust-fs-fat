@@ -23,6 +23,9 @@ on:
   # `cancel-in-progress` is what then cancels the pipeline the same pull
   # request had already started, which is the point of the event being
   # listed.
+  # Callable so the release workflow runs THIS gate rather than keeping a
+  # copy of the test steps: the tag's tree has already passed it on main.
+  workflow_call:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   # A full run of any branch on request: for a stack layer whose pull
