@@ -18,7 +18,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test-gate:
+  verify-tag-gate:
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -27,31 +27,33 @@ jobs:
       - id: pick
         run: runner-gate pick linux-x64
 
-  test:
-    name: test
-    needs: test-gate
-    runs-on: ${{ needs.test-gate.outputs.runner }}
+  # Cheap and release-specific: a tag that disagrees with Cargo.toml would
+  # publish a version nobody asked for, and a version number taken by
+  # mistake cannot be reclaimed.
+  verify-tag:
+    needs: verify-tag-gate
+    name: verify tag matches Cargo.toml
+    runs-on: ${{ needs.verify-tag-gate.outputs.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: C toolchain for the gated runner
-        run: bash scripts/ci-ensure-build-essential.sh
-      - name: verify tag matches Cargo.toml version
+      - name: Compare the tag against the manifest
         run: |
+          set -euo pipefail
           tag="${GITHUB_REF_NAME#v}"
           crate_ver=$(grep -m1 '^version' Cargo.toml | sed -E 's/version *= *"(.*)"/\1/')
           if [ "$tag" != "$crate_ver" ]; then
             echo "tag $tag does not match Cargo.toml version $crate_ver" >&2
             exit 1
           fi
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
-        with:
-          toolchain: 1.95.0
-          components: rustfmt, clippy
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked --all-targets --features cli -- -D warnings
-      - run: cargo test --locked --features cli
+
+  # THE WHOLE BRANCH GATE, UNMODIFIED. The tag's tree has already passed
+  # this workflow on main, so the release re-test is that one definition
+  # rather than a copy of the test steps that can grade less than it.
+  gate:
+    name: branch gate
+    uses: ./.github/workflows/ci.yml
 
   # THE RELEASE TARBALL is rust-fs-core's release-cli workflow, called here as
   # rust-fs-ntfs and rust-fs-exfat call it. It builds the multi-call binary
@@ -70,7 +72,7 @@ jobs:
   # antimatter-studios/rust-fs-fat --signer-workflow
   # antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml`.
   cli:
-    needs: [test]
+    needs: [verify-tag, gate]
     permissions:
       contents: write
       id-token: write
