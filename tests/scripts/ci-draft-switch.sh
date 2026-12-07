@@ -11,6 +11,11 @@
 # and workflow_dispatch runs, and the ci-ok they report, are unchanged. A
 # workflow that runs only when a pull request closes is left alone.
 #
+# `converted_to_draft` is listed too: converting a pull request back to a
+# draft starts no run unless the type is named, and a run that skips every
+# job is what the concurrency block's cancel-in-progress cancels the
+# already-running pipeline with. Nothing else about the guard changes.
+#
 # Reads the workflows as text with python3's standard library, one job at a
 # time, so it needs no YAML module on any runner.
 set -uo pipefail
@@ -21,7 +26,7 @@ import sys
 from pathlib import Path
 
 READY_PR = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
-TYPES = ["opened", "synchronize", "reopened", "ready_for_review"]
+TYPES = ["opened", "synchronize", "reopened", "ready_for_review", "converted_to_draft"]
 OVERRIDES = ("always()", "cancelled()", "failure()", "success()")
 
 
