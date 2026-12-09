@@ -49,7 +49,7 @@ rust-fs-core = { version = "=0.5.1", features = ["layers"] }
 # The salvage evidence this driver defines (a candidate's detail) is plain
 # serde data, as the layers require. MIT OR Apache-2.0, already in the tree
 # through rust-fs-core's `layers` feature.
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive"] }
 
 # The mount list on macOS (src/in_use.rs). MIT/Apache-2.0, already in the tree.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -69,7 +69,7 @@ rust-fs-core = { git = "https://github.com/antimatter-studios/rust-fs-core", rev
 
 # Clone test images on filesystems that support FICLONE.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-libc = "=0.2.191"
+libc = "0.2.191"
 
 [features]
 # The command-line tool and nothing else. The plumbing it shares -- dispatch,
