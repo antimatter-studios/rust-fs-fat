@@ -101,7 +101,7 @@ jobs:
   # tests/scripts/test-crates-io-check.sh drives the not-published guard
   # against a stubbed curl.
   publish-gate:
-    needs: test
+    needs: gate
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -112,7 +112,7 @@ jobs:
 
   publish:
     name: publish to crates.io
-    needs: [test, publish-gate]
+    needs: [gate, publish-gate]
     runs-on: ${{ needs.publish-gate.outputs.runner }}
     environment: release
     permissions:
