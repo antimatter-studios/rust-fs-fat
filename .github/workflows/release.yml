@@ -173,7 +173,27 @@ jobs:
           toolchain: 1.95.0
       - uses: rust-lang/crates-io-auth-action@bbd81622f20ce9e2dd9622e3218b975523e45bbe # v1.0.4
         id: auth
+      # THE TEST-ONLY SECTIONS ARE NOT PUBLISHED, SO THIS DOES NOT CARRY THEM.
+      # cargo publish strips `[patch]` and leaves the dev-dependencies out of
+      # the crate; the tests here read the local core checkout through the
+      # patch (its `test_support` is newer than the registry's 0.5.1), so a
+      # dry run with them in place resolves against the registry and fails
+      # before anything is packaged. This drops them for the check only.
+      - name: drop the test-only sections, which a publish does not carry
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re
+          text = open('Cargo.toml').read().splitlines(keepends=True)
+          out, skip = [], False
+          for line in text:
+              if line.startswith('['):
+                  skip = bool(re.match(r'\[(target\.|\.)*[^\]]*dev-dependencies|\[patch', line))
+              if not skip:
+                  out.append(line)
+          open('Cargo.toml', 'w').write(''.join(out))
+          PY
       - name: cargo publish, uploading nothing
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish --dry-run
+        run: cargo publish --dry-run --allow-dirty
