@@ -4,8 +4,11 @@ on:
   push:
     tags:
       - 'v*.*.*'
-  # A manual run checks the crates.io trusted publisher (`publish-dry-run`),
-  # which no tag is needed for.
+  # A MANUAL RUN CHECKS THE PUBLISHER AND NOTHING ELSE. A branch has no tag,
+  # so the tag jobs -- the tag/hash agreement, the gate and the release-cli
+  # call -- would fail the run before anyone read the check that matters;
+  # they are gated to a tag push, and `publish-dry-run` is what a dispatch
+  # runs.
   workflow_dispatch:
 
 # EVERY JOB READS, AND ONE JOB WRITES. `contents: write` is held by the `cli`
@@ -23,6 +26,7 @@ env:
 
 jobs:
   verify-tag-gate:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -35,6 +39,7 @@ jobs:
   # publish a version nobody asked for, and a version number taken by
   # mistake cannot be reclaimed.
   verify-tag:
+    if: github.event_name != 'workflow_dispatch'
     needs: verify-tag-gate
     name: verify tag matches Cargo.toml
     runs-on: ${{ needs.verify-tag-gate.outputs.runner }}
@@ -56,6 +61,7 @@ jobs:
   # this workflow on main, so the release re-test is that one definition
   # rather than a copy of the test steps that can grade less than it.
   gate:
+    if: github.event_name != 'workflow_dispatch'
     name: branch gate
     uses: ./.github/workflows/ci.yml
 
@@ -76,6 +82,7 @@ jobs:
   # antimatter-studios/rust-fs-fat --signer-workflow
   # antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml`.
   cli:
+    if: github.event_name != 'workflow_dispatch'
     needs: [verify-tag, gate]
     permissions:
       contents: write
@@ -94,6 +101,7 @@ jobs:
   # tests/scripts/test-crates-io-check.sh drives the not-published guard
   # against a stubbed curl.
   publish-gate:
+    if: github.event_name != 'workflow_dispatch'
     needs: gate
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
@@ -104,6 +112,7 @@ jobs:
         run: runner-gate pick linux-x64
 
   publish:
+    if: github.event_name != 'workflow_dispatch'
     name: publish to crates.io
     needs: [gate, publish-gate]
     runs-on: ${{ needs.publish-gate.outputs.runner }}
