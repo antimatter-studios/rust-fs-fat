@@ -60,9 +60,9 @@ jobs:
   # THE WHOLE BRANCH GATE, UNMODIFIED. The tag's tree has already passed
   # this workflow on main, so the release re-test is that one definition
   # rather than a copy of the test steps that can grade less than it.
-  gate:
+  ci:
     if: github.event_name != 'workflow_dispatch'
-    name: branch gate
+    name: branch CI
     uses: ./.github/workflows/ci.yml
 
   # THE RELEASE TARBALL is rust-fs-core's release-cli workflow, called here as
@@ -83,7 +83,7 @@ jobs:
   # antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml`.
   cli:
     if: github.event_name != 'workflow_dispatch'
-    needs: [verify-tag, gate]
+    needs: [verify-tag, ci]
     permissions:
       contents: write
       id-token: write
@@ -102,7 +102,7 @@ jobs:
   # against a stubbed curl.
   publish-gate:
     if: github.event_name != 'workflow_dispatch'
-    needs: gate
+    needs: ci
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -114,7 +114,7 @@ jobs:
   publish:
     if: github.event_name != 'workflow_dispatch'
     name: publish to crates.io
-    needs: [gate, publish-gate]
+    needs: [ci, publish-gate]
     runs-on: ${{ needs.publish-gate.outputs.runner }}
     environment: release
     permissions:
