@@ -6,6 +6,22 @@ version: "3"
 # installer's version here.
 chore_min_version: 0.6.0
 
+# THE SIBLING'S SCRIPTS. The package install every CI job runs is
+# rust-fs-core's one copy (scripts/ci-ensure-packages.sh, #599), and `main`
+# is the branch that copy lives on: a sibling is a branch, never a tag and
+# never a commit, so this names the branch rather than the commit it pointed
+# at on the day. The crate this repository links is pinned in Cargo.toml (its
+# [patch.crates-io] rev), not here, and this does not move it.
+#
+# The two jobs that fetch the sibling with `git clone` read these; the two
+# whose sibling is an `actions/checkout` name `main` themselves, which an
+# action can read no var for. A job's package step runs it in place and only
+# after that checkout, and tests/scripts/test-ci-ensure-packages.sh holds
+# every call site to it.
+vars:
+  FS_CORE_URL: https://github.com/antimatter-studios/rust-fs-core.git
+  FS_CORE_SCRIPTS_REF: main
+
 # The Linux test VM's tasks, as `chore vm:<task>` (vm:up, vm:run, vm:down ...).
 # Optional: CI has no VM, and a checkout without the sibling still builds.
 includes:

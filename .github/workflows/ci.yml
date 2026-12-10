@@ -82,9 +82,20 @@ jobs:
       # Every job has 4 GiB, guest included (#855): sampled from here on.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
+      # CORE'S SCRIPTS, SO THE PACKAGE GUARD BELOW IS CORE'S ONE COPY, run in
+      # place. The ref is chores.yml's, which is core's `main` branch: a
+      # sibling is a branch, never a tag and never a commit.
+      - name: clone rust-fs-core sibling
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin() { sed -n "s/^  $1: *//p" chores.yml | tr -d '\r'; }
+          git clone --quiet --depth 1 --branch "$(pin FS_CORE_SCRIPTS_REF)" \
+              "$(pin FS_CORE_URL)" ../rust-fs-core
       - name: C toolchain for the gated runner
         if: runner.os == 'Linux'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
           toolchain: 1.95.0
@@ -138,9 +149,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # CORE'S SCRIPTS, SO THE PACKAGE GUARD BELOW IS CORE'S ONE COPY, run in
+      # place. The ref is chores.yml's, which is core's `main` branch: a
+      # sibling is a branch, never a tag and never a commit.
+      - name: clone rust-fs-core sibling
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin() { sed -n "s/^  $1: *//p" chores.yml | tr -d '\r'; }
+          git clone --quiet --depth 1 --branch "$(pin FS_CORE_SCRIPTS_REF)" \
+              "$(pin FS_CORE_URL)" ../rust-fs-core
       - name: C toolchain for the gated runner
         if: runner.os == 'Linux'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
           toolchain: 1.95.0
@@ -216,8 +238,19 @@ jobs:
       - name: Sample the memory the job holds
         working-directory: .
         run: bash rust-fs-fat/scripts/job-memory.sh start
+      # CORE'S SCRIPTS, SO THE PACKAGE GUARD BELOW IS CORE'S ONE COPY, run in
+      # place from this checkout, which is what `../rust-fs-core` names from
+      # rust-fs-fat. It is core's `main` branch: a sibling is a branch, never
+      # a tag and never a commit, and an `actions/checkout` can read no var.
+      - name: clone rust-fs-core sibling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: antimatter-studios/rust-fs-core
+          ref: main
+          persist-credentials: false
+          path: rust-fs-core
       - name: C toolchain for the gated runner
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
           toolchain: 1.95.0
@@ -275,7 +308,9 @@ jobs:
   # workflow runs, lays out the install prefix Cargo.toml's
   # [package.metadata.package-cli] declares and refuses it unless it holds
   # exactly that layout. This repository is checked out beside rust-fs-core
-  # because package-cli runs in place from there, at the tag release.yml pins.
+  # because package-cli runs in place from there, from the sibling this job
+  # checks out at core's `main`. release.yml's called workflow packages at
+  # the tag it pins, which is that workflow's own checkout, not this one.
   cli:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: cli (the installed tool, on PATH, and its tarball)
@@ -291,10 +326,16 @@ jobs:
         with:
           persist-credentials: false
           path: rust-fs-fat
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # CORE'S SCRIPTS, SO THE PACKAGE GUARD BELOW IS CORE'S ONE COPY, run in
+      # place from this checkout: it was the release's pinned tag, and it is
+      # core's `main` now, the branch whose copy takes `--via`. The crate this
+      # job builds is pinned in Cargo.toml's [patch.crates-io] and does not
+      # move. A sibling is a branch, never a tag and never a commit.
+      - name: clone rust-fs-core sibling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: antimatter-studios/rust-fs-core
-          ref: v0.4.5
+          ref: main
           persist-credentials: false
           path: rust-fs-core
       # Every job has 4 GiB, guest included (#855): sampled from here on.
@@ -303,14 +344,17 @@ jobs:
         run: bash rust-fs-fat/scripts/job-memory.sh start
       - name: C toolchain for the gated runner
         working-directory: rust-fs-fat
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
           toolchain: 1.95.0
       - name: Stock runner tools
+        # From the repository, where the sibling's path resolves: the guard is
+        # core's one copy, run in place.
+        working-directory: rust-fs-fat
         run: |
           if ! command -v jq >/dev/null || ! command -v python3 >/dev/null; then
-            bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" jq python3
+            bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" jq python3
           fi
       - name: Check the draft switch (a draft takes no runner; ready for review starts the pipeline)
         working-directory: rust-fs-fat
