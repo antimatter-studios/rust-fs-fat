@@ -48,6 +48,16 @@ sha256_of() {
 
 mkdir -p "$REPO/tmp"
 SANDBOX="$(mktemp -d "$REPO/tmp/cli-$NAME.XXXXXX")" || exit 1
+# On Windows (Git Bash) the tool is a Windows program: it is handed, and
+# reports back, Windows paths. The mixed form, D:/a/..., is one bash reads as
+# well, so every path built from these is the same text on both sides.
+if command -v cygpath >/dev/null 2>&1; then
+    REPO="$(cygpath -m "$REPO")"
+    SANDBOX="$(cygpath -m "$SANDBOX")"
+    # jq.exe ends every line it prints with CRLF, and a listing built from it
+    # then never equals one built in bash. pipefail keeps jq -e's status.
+    jq() { command jq "$@" | tr -d '\r'; }
+fi
 trap 'rm -rf "$SANDBOX"' EXIT HUP INT TERM
 
 # sample_image FAT12|FAT32: a fresh copy of a committed sample volume in the

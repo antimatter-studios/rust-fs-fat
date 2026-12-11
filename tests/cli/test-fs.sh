@@ -38,6 +38,9 @@ for kind in fat12 fat32; do
 
     # The chains mtools' mshowfat recorded.
     while IFS=$'\t' read -r tag path clusters; do
+        # A checkout on Windows has CRLF line endings, and the last field of a
+        # line then ends in \r, which the tool refuses as a cluster number.
+        clusters="${clusters%$'\r'}"
         [ "$tag" = chain ] || continue
         first="${clusters%%,*}"
         fs.fat "$img" chain "$first" >"$SANDBOX/chain.json"

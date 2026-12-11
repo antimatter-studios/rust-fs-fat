@@ -92,6 +92,10 @@ jobs:
     with:
       core-ref: v0.4.5
       toolchain: 1.95.0
+      # The Windows zips, windows-x86_64 and windows-arm64, beside the
+      # tarball: the tool as a Windows user gets it, tested on Windows by
+      # ci.yml's cli-windows jobs before anybody tags a release.
+      windows: true
 
   # A RELEASE PUBLISHES THE CRATE IT BUILT. The crate was first on crates.io
   # on 2026-12-09 (rust-fs-fat32 0.1.0, by hand, with an account token); from
