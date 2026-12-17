@@ -5,6 +5,15 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-17
+
+### Added
+
+- `fs.fat` ships for Windows as well: a `windows-x86_64.zip` and a
+  `windows-arm64.zip` beside the tarball, statically linked, with `fs.fat`
+  and `rust-fs-fat` answering `--help` and `--version` from the zip. CI
+  builds and tests both zips on Windows before a release is tagged.
+
 ## [0.1.0] — 2026-12-10
 
 ### Added
