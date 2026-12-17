@@ -32,6 +32,10 @@ on:
   # request ran the quick plan, and for a branch whose first push predates
   # the commit being looked at.
   workflow_dispatch:
+  # THE QUEUE'S OWN RUN. main merges through a merge queue, and the queue
+  # reads `ci-ok` only from a workflow that triggers here. That run, not
+  # "branches must be up to date", is what keeps main to trees CI ran.
+  merge_group:
 
 # A superseded push cancels the run it replaces: the group is the pull
 # request, so the next push to it cancels the run this one started instead
@@ -580,3 +584,35 @@ jobs:
         working-directory: .
         run: bash rust-fs-fat/scripts/job-memory.sh report 4096
 
+  # Its runner from the gate like every other job; GitHub's runner only if
+  # the gate itself could not run. A draft skips the whole pipeline, so this
+  # pair skips with it.
+  ci-ok-gate:
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
+    needs: [linux-gate, test-linux, test-macos-gate, test-macos, oracle-gate, oracle, cli, windows-gate, cli-windows-x86_64, cli-windows-arm64]
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64
+
+  # The one required check: every job above must have succeeded on this
+  # commit. It runs with `always()` so that a failed dependency still
+  # reports, rather than leaving the check missing on a tree that failed.
+  ci-ok:
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
+    name: ci-ok
+    needs: [linux-gate, test-linux, test-macos-gate, test-macos, oracle-gate, oracle, cli, windows-gate, cli-windows-x86_64, cli-windows-arm64, ci-ok-gate]
+    runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Every job ran and succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "$NEEDS" | bash scripts/ci-ok.sh
