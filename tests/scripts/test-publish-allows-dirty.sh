@@ -28,6 +28,14 @@ if not step:
     sys.exit("no 'cargo publish' step in the publish job")
 if "--allow-dirty" not in step.group(1):
     sys.exit("the 'cargo publish' step does not pass --allow-dirty")
+fetch = re.search(r"(?ms)^      - name: fetch the published \.crate for the attestation\n(.*?)(?=^      - |\Z)", job.group(1))
+if not fetch:
+    sys.exit("no step fetches the published .crate for the attestation")
+attest = re.search(r"(?ms)^      - uses: actions/attest-build-provenance@[^\n]+\n(.*?)(?=^      - |\Z)", job.group(1))
+if not attest:
+    sys.exit("no attest-build-provenance step in the publish job")
+if "if:" in attest.group(1):
+    sys.exit("the attestation step is conditional, so an already-published version gets none")
 PY
 
 echo "PASS  the publish job's cargo publish allows the tree it dirties"
