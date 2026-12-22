@@ -9,7 +9,7 @@ pull request; a release gathers them into a section here.
 
 ### Fixed
 
-- The crate publishes to crates.io: the `publish` job drops the test-only dev-dependencies and `[patch.crates-io]` block that a publish does not carry, as `publish-dry-run` already does, so `cargo publish` no longer resolves the tests' `test-support` requirement against the registry (#71).
+- The crate publishes to crates.io: the `publish` job drops the test-only dev-dependencies and `[patch.crates-io]` block that a publish does not carry, as `publish-dry-run` already does, so `cargo publish` no longer resolves the tests' `test-support` requirement against the registry, and passes `--allow-dirty` because that drop and the lockfile it resolves leave the tree it publishes from dirty (#71).
 
 ## [0.2.0] — 2026-12-17
 
