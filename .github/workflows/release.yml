@@ -147,6 +147,27 @@ jobs:
         uses: antimatter-studios/agent-skills/.github/actions/changelog-notes@ed0b96812c5908478dcd84543debf4d5f8bf87e3
         with:
           tag: ${{ github.ref_name }}
+      # THE TEST-ONLY SECTIONS ARE NOT PUBLISHED, SO THIS DOES NOT CARRY THEM.
+      # cargo publish strips `[patch]` and leaves the dev-dependencies out of
+      # the crate; the tests here read the local core checkout through the
+      # patch (its `test_support` is newer than the registry's 0.5.1), so a
+      # publish with them in place resolves against the registry and fails
+      # before anything is packaged (#71). This drops them for the publish,
+      # as publish-dry-run already does.
+      - name: drop the test-only sections, which a publish does not carry
+        run: |
+          set -euo pipefail
+          python3 - <<'PY2'
+          import re
+          text = open('Cargo.toml').read().splitlines(keepends=True)
+          out, skip = [], False
+          for line in text:
+              if line.startswith('['):
+                  skip = bool(re.match(r'\[(target\.|\.)*[^\]]*dev-dependencies|\[patch', line))
+              if not skip:
+                  out.append(line)
+          open('Cargo.toml', 'w').write(''.join(out))
+          PY2
       - name: cargo publish
         if: steps.already.outputs.published == 'false'
         env:
