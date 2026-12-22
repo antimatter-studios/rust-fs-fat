@@ -176,7 +176,12 @@ jobs:
         # the registry's, and publish is the one step that reads it fresh
         # (rust-fs-core is a `version` dependency here, so nothing is
         # rewritten the way a path dependency would be).
-        run: cargo publish
+        # `--allow-dirty` is required because the step above drops the
+        # test-only sections from Cargo.toml, and the lockfile it resolves
+        # is then a second uncommitted change; without it cargo publish
+        # refuses the tree before uploading anything (#71), as v0.2.1's
+        # first tag run did.
+        run: cargo publish --allow-dirty
       # The attestation is over the `.crate` this publish built: a download
       # is checked with `gh attestation verify <crate> --repo
       # antimatter-studios/rust-fs-fat`.
