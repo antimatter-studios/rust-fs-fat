@@ -284,7 +284,7 @@ jobs:
         run: ../fs-linux-test-harness/scripts/vm.sh destroy
       - name: Keep the oracle records
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         with:
           name: fat-oracle-records
           # .vm-share is the directory the guest sees as /share.

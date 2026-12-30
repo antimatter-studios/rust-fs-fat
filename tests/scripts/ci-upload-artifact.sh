@@ -191,7 +191,9 @@ edit_ci "          include-hidden-files: true" "          include-hidden-files: 
 expect_refusal "the oracle records upload drops hidden files"
 
 fresh
-edit_ci "        if: always()" "        if: always()
+edit_ci "      - name: Keep the oracle records
+        if: always()" "      - name: Keep the oracle records
+        if: always()
         continue-on-error: true"
 expect_refusal "an upload step sets continue-on-error"
 

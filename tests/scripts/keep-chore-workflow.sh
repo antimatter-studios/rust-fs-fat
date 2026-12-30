@@ -34,7 +34,7 @@ if callee not in text:
     problems.append(f"keep-chore.yml does not call {callee}")
 if not re.search(r"(?m)^  workflow_dispatch:\s*$", text):
     problems.append("keep-chore.yml has no workflow_dispatch")
-cron = re.search(r"(?m)^      - cron:\s*['\"]?([^'\"\n]+)['\"]?\s*$", text)
+cron = re.search(r"(?m)^\s+- cron:\s*['\"]?([^'\"\n]+)['\"]?\s*$", text)
 if not cron:
     problems.append("keep-chore.yml has no schedule cron")
 else:
@@ -97,8 +97,6 @@ sed -i 's|rust-fs-core/.github/workflows/keep-chore.yml@latest|rust-fs-core/.git
 expect_refusal "keep-chore.yml calls a pinned tag instead of latest"
 
 fresh
-sed -i 's/24 5 \* \* 1,4/24 5 * * 1/' "$work/workflows/keep-chore.yml"
-# The real cron line may differ; force one run a week directly.
 python3 - "$work/workflows/keep-chore.yml" <<'PY'
 import re, sys
 p = sys.argv[1]
