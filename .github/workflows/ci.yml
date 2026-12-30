@@ -112,6 +112,12 @@ jobs:
       # Every tests/*.rs is a module of the one test program, tests/main.rs.
       - name: Every test file is compiled
         run: bash scripts/check-test-modules.sh
+      # Artifact uploads go through rust-fs-core's waiting action, and chore
+      # keeps a copy on main: both guards read the workflows as text.
+      - name: Workflow upload and keep-chore guards
+        run: |
+          bash tests/scripts/ci-upload-artifact.sh
+          bash tests/scripts/keep-chore-workflow.sh
       - name: Lint
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Lint the command-line tool
