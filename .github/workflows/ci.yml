@@ -112,6 +112,12 @@ jobs:
       # Every tests/*.rs is a module of the one test program, tests/main.rs.
       - name: Every test file is compiled
         run: bash scripts/check-test-modules.sh
+      # Artifact uploads go through rust-fs-core's waiting action, and chore
+      # keeps a copy on main: both guards read the workflows as text.
+      - name: Workflow upload and keep-chore guards
+        run: |
+          bash tests/scripts/ci-upload-artifact.sh
+          bash tests/scripts/keep-chore-workflow.sh
       - name: Lint
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Lint the command-line tool
@@ -278,7 +284,7 @@ jobs:
         run: ../fs-linux-test-harness/scripts/vm.sh destroy
       - name: Keep the oracle records
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
         with:
           name: fat-oracle-records
           # .vm-share is the directory the guest sees as /share.
