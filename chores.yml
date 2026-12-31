@@ -131,7 +131,7 @@ tasks:
     # ~/.local/share/fs-windows-test-harness/arm64/ssh_config) and FAILS, never
     # skips, when the guest cannot be reached.
     cmds:
-      - cargo test --locked --features windows-oracle --test windows_oracle
+      - cargo test --locked --features windows-oracle --test main windows_oracle::
 
   cli:install:
     desc: 'Build the command-line tool (release, --features cli) and stage it as an install prefix: tmp/cli/bin under every name, tmp/cli/share the man pages and completions'
@@ -152,7 +152,8 @@ tasks:
   test:cli:process:
     desc: 'fs.fat as a process on the committed sample volumes (VM-free), and the unit tests of the binary'
     cmds:
-      - cargo test --locked --features cli --test cli --bin rust-fs-fat
+      - cargo test --locked --features cli --test main cli::
+      - cargo test --locked --features cli --bin rust-fs-fat
 
   package:cli:
     desc: 'The release tarball, built and checked by rust-fs-core package-cli, in tmp/package (needs a release build: chore cli:install)'
