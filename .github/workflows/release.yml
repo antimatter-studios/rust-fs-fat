@@ -11,12 +11,14 @@ on:
   # runs.
   workflow_dispatch:
 
-# EVERY JOB READS, AND ONE JOB WRITES. `contents: write` is held by the `cli`
-# job alone, which calls rust-fs-core's release-cli workflow; there, only its
-# `attach` job holds it, and that job checks nothing out. Every action is
-# pinned to a commit SHA, with the tag it stood for beside it: a tag is a
-# pointer its owner can move, and a job holding a token should not run
-# whatever it points at today. Every checkout sets `persist-credentials: false`.
+# EVERY JOB READS, AND ONLY THE TWO JOBS THAT SHIP WRITE. `contents: write`
+# is held by `publish`, which creates the release as a draft and uploads its
+# .crate, and by the `cli` job, which calls rust-fs-core's release-cli
+# workflow; there, only its `attach` job holds it, and that job checks nothing
+# out. Every action is pinned to a commit SHA, with the tag it stood for
+# beside it: a tag is a pointer its owner can move, and a job holding a token
+# should not run whatever it points at today. Every checkout sets
+# `persist-credentials: false`.
 permissions:
   contents: read
 
@@ -81,14 +83,18 @@ jobs:
   # A download is checked with `gh attestation verify <tarball> --repo
   # antimatter-studios/rust-fs-fat --signer-workflow
   # antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml`.
+  #
+  # Pinned at core v0.8.0 (95594bd), which carries the draft-create and
+  # publish-last interface (rust-fs-core#674, #675). `cli` waits for
+  # `publish` so the .crate is attached before release-cli publishes.
   cli:
     if: github.event_name != 'workflow_dispatch'
-    needs: [verify-tag, ci]
+    needs: [verify-tag, ci, publish]
     permissions:
       contents: write
       id-token: write
       attestations: write
-    uses: antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml@194332d50feb9b2ae540457b46c7a7d0cd8065ae # v0.7.1
+    uses: antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml@95594bd352781e0429f8bf0a969a9d3f6b7147be # v0.8.0
     with:
       core-ref: latest
       toolchain: 1.95.0
@@ -96,6 +102,11 @@ jobs:
       # tarball: the tool as a Windows user gets it, tested on Windows by
       # ci.yml's cli-windows jobs before anybody tags a release.
       windows: true
+      # The release is created as a draft with its .crate by `publish`
+      # (rust-fs-core#674, #675); release-cli's attach job refuses to publish
+      # it until it holds that crate and every tool, so it never becomes
+      # latest before the tools are attached.
+      crate: true
 
   # A RELEASE PUBLISHES THE CRATE IT BUILT. The crate was first on crates.io
   # on 2026-12-09 (rust-fs-fat32 0.1.0, by hand, with an account token); from
@@ -124,7 +135,7 @@ jobs:
     permissions:
       id-token: write
       attestations: write
-      contents: read
+      contents: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -147,6 +158,7 @@ jobs:
         uses: antimatter-studios/agent-skills/.github/actions/changelog-notes@ed0b96812c5908478dcd84543debf4d5f8bf87e3
         with:
           tag: ${{ github.ref_name }}
+          output-file: ${{ runner.temp }}/release-notes.md
       # THE TEST-ONLY SECTIONS ARE NOT PUBLISHED, SO THIS DOES NOT CARRY THEM.
       # cargo publish strips `[patch]` and leaves the dev-dependencies out of
       # the crate; the tests here read the local core checkout through the
@@ -201,6 +213,26 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: target/package/*.crate
+
+      # A DRAFT, SO ONLY release-cli PUBLISHES IT (rust-fs-core#674, #675).
+      # A public release is what an install from latest gets, so the release
+      # stays a draft until release-cli's attach job has uploaded every tool
+      # and checked the assets back from GitHub. `cli` passes `crate: true`,
+      # so that job refuses to publish until this crate is attached too.
+      - name: attach the crate to a draft GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+          else
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+              --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
+          gh release upload "$GITHUB_REF_NAME" target/package/*.crate --clobber
 
   # THE TRUSTED PUBLISHER IS CHECKED BY EXCHANGING ITS TOKEN, AND NOTHING IS
   # UPLOADED. This job has no tag and no gate to pass -- a tag pushes the
